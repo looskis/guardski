@@ -151,6 +151,11 @@ lab described in `lab/README.md`.
   removed and verified.
 - **Agent eval harness.** `guardski eval` runs deterministic scenarios (KEV prioritization,
   illegal action rejection, coverage-gap honesty, plan dedup) with the stub provider.
+- **Tier-C chaining (opt-in).** `chain.sequence` composes Tier-A/B actions across assets
+  under dual-signed RoE approval, one `approve-action` per instance, an open investigation,
+  and live cited facts. Every hop is a separately authorized action row; a failed hop or
+  cleanup halts the chain. It adds no new offensive primitive, cannot recurse or widen
+  scope, and excludes scanner subprocesses. See [Tier-C chaining](tier-c.md).
 
 Still out of scope or not implemented: full authenticated application/business-logic
 testing (operator-provided session diffing covers GET-only authorization checks; there is

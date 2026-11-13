@@ -8,6 +8,14 @@ All notable changes to Guardski are documented here. The format follows
 
 ### Added
 
+- **Tier-C chaining (opt-in).** `chain.sequence` composes the existing Tier-A/B catalog
+  across assets: dual-signed RoE (`max_tier = "C"`), a plan-level dry run, one
+  `approve-action` per instance, an open investigation, and live cited facts. Each hop is a
+  separately authorized `actions` row; the first denied/failed hop aborts the chain, and a
+  failed cleanup is a critical event that marks the plan failed. Chains cannot recurse,
+  widen scope, or use scanner subprocesses. See `docs/tier-c.md`.
+- `guardski approve-action <token>` records per-instance Tier-C approval (schema v8
+  `action_approvals`); `validate --dry-run` prints the token for every chain step.
 - `guardski exposure`: authorization-aware external surface triage for third-party
   company lists. It imports text/JSON/JSONL/CSV manifests, enriches slugs and former
   names from the public yc-oss dataset, performs read-only public probes, discovers

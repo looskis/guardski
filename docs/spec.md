@@ -1738,6 +1738,14 @@ byte of the bundle invalidates the signature.
 
 ## 9. Phase 5 — Tier-C chaining + fleet
 
+> **Implementation note (2026-11-13).** The Tier-C engine is implemented as
+> `actions/tier_c.py` with the closed catalog entry `chain.sequence`. It composes only
+> existing Tier-A/B hops (scanner subprocesses and recursion are excluded), enforces dual
+> RoE approval, a per-instance `approve-action` token, the dry-run gate, an open
+> investigation, and live cited facts, and records one action row per hop. The detailed
+> contract is in [Tier-C chaining](tier-c.md). The **fleet** aggregator remains out of
+> scope.
+
 **Prerequisite:** before any Tier-C action is implemented, the spec for each action class
 must be written in detail: exact preconditions, target scope, cleanup guarantee, and
 failure modes. Lateral movement is the highest-risk capability; vague specs here are
@@ -2466,7 +2474,7 @@ rotated, which is an operator decision outside the spec).
 
 Schema migrations are versioned via `PRAGMA user_version` (currently 1). The agentic
 layer adds tables and columns (§4.1.2, §4.1.3, §4.5, §4.10, §5.3, §5.7, §7.2, §7.3) and
-bumps to version 7 (v2 agentic tables, v3 credentials.ref, v4 asset_meta, v5 identity, v6 plan evidence, v7 kill switch).
+bumps to version 8 (v2 agentic tables, v3 credentials.ref, v4 asset_meta, v5 identity, v6 plan evidence, v7 kill switch, v8 Tier-C action approvals).
 
 - **Order matters.** The v2 migration creates the referenced tables before the referencing
   ones: `actions` and `runs.scan_digest` before `asset_facts(source_action_id)` and the

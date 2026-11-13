@@ -36,14 +36,14 @@ class Prover:
     def __init__(self, timeout=10):
         self.timeout = timeout
 
-    def prove(self, action_id, request, secrets=None):
+    def prove(self, action_id, request, secrets=None, registry=None):
         params = request.parameters
         if action_id == "prove.ssrf_canary":
             return self.ssrf(params)
         if action_id == "prove.auth_bypass_read":
             return self.read(params)
         if action_id == "prove.marker_write":
-            return self.marker(params)
+            return self.marker(params, registry)
         if action_id == "prove.default_credential":
             return self.credential(params, secrets)
         return {"status": "failed", "detail": "unknown_action"}
@@ -109,25 +109,37 @@ class Prover:
         except OSError as exc:
             return {"status": "failed", "detail": str(exc)[:100]}
 
-    def marker(self, params):
+    def marker(self, params, registry=None):
         url = params.get("url", "")
         token = f"guardski-{uuid.uuid4().hex}"
         try:
             create = urllib.request.Request(url, data=token.encode(), method="POST")
             with urllib.request.urlopen(create, timeout=self.timeout) as response:
-                created = response.status
-            delete = urllib.request.Request(f"{url.rstrip('/')}/{token}", method="DELETE")
-            try:
-                with urllib.request.urlopen(delete, timeout=self.timeout) as response:
-                    removed = response.status
-            except urllib.error.HTTPError as exc:
-                removed = exc.code
-            return {
-                "status": "succeeded" if removed < 400 else "failed",
-                "detail": f"created={created} cleanup_status={removed}",
-            }
-        except (urllib.error.HTTPError, OSError) as exc:
+                if response.status >= 400:
+                    return {"status": "failed", "detail": f"http_{response.status}"}
+        except urllib.error.HTTPError as exc:
+            return {"status": "failed", "detail": f"http_{exc.code}"}
+        except OSError as exc:
             return {"status": "failed", "detail": str(exc)[:100]}
+
+        def cleanup():
+            delete = urllib.request.Request(f"{url.rstrip('/')}/{token}", method="DELETE")
+            with urllib.request.urlopen(delete, timeout=self.timeout) as response:
+                if response.status >= 400:
+                    raise RuntimeError(f"marker delete returned {response.status}")
+
+        if registry is not None:
+            # The executor runs cleanup after the action and escalates any failure (SPEC §6).
+            registry.register(f"delete marker {token}", cleanup)
+            return {"status": "succeeded", "detail": "marker_created cleanup=registered"}
+        try:
+            cleanup()
+        except (urllib.error.HTTPError, OSError, RuntimeError) as exc:
+            return {
+                "status": "failed",
+                "detail": f"marker_created cleanup_failed: {str(exc)[:80]}",
+            }
+        return {"status": "succeeded", "detail": "marker_created cleanup=verified"}
 
     def credential(self, params, secrets):
         url = params.get("url", "")

@@ -242,6 +242,13 @@ def parser() -> argparse.ArgumentParser:
     dryrun.add_argument("plan_id")
     dryrun.add_argument("--actor", required=True)
     dryrun.add_argument("--signature", type=Path)
+    approve_action = commands.add_parser(
+        "approve-action", help="Approve one Tier-C action instance"
+    )
+    approve_action.add_argument("token")
+    approve_action.add_argument("--actor", required=True)
+    approve_action.add_argument("--valid-for", type=int)
+    approve_action.add_argument("--signature", type=Path)
     roe = commands.add_parser("roe", help="Rules of engagement")
     roe.add_argument("action", choices=["verify"])
     roe.add_argument("file")
@@ -761,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
             import time as _time
 
             from .actions import CATALOG, ActionRequest
+            from .actions import tier_c as tier_c_mod
             from .actions.executor import execute as execute_action
             from .actions.prove import Prover
             from .policy import authorize
@@ -773,7 +781,7 @@ def main(argv: list[str] | None = None) -> int:
             roe = load_roe(Path(config.roe.path))
             prover = Prover()
             results = []
-            has_tier_b = False
+            needs_dry_run = False
             for step in data.get("steps", []):
                 action = step.get("proposed_action")
                 if action == "narrative_only" or action not in CATALOG:
@@ -788,7 +796,8 @@ def main(argv: list[str] | None = None) -> int:
                     step_ordinal=step.get("ordinal"),
                 )
                 tier_b = CATALOG[action]["tier"] == "B"
-                has_tier_b = has_tier_b or tier_b
+                tier_c = CATALOG[action]["tier"] == "C"
+                needs_dry_run = needs_dry_run or tier_b or tier_c
                 if args.dry_run:
                     decision = authorize(request, roe, _time.time(), max_tier=config.agent.max_tier)
                     entry = {
@@ -798,12 +807,28 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     if tier_b:
                         entry["simulation"] = prover.simulate(request)
+                    if tier_c:
+                        entry["approval_token"] = tier_c_mod.approval_token(args.plan, step)
+                        entry["next"] = f"approve-action {entry['approval_token']} --actor <name>"
                     results.append(entry)
+                elif tier_c:
+                    token = tier_c_mod.approval_token(args.plan, step)
+                    results.append(
+                        tier_c_mod.run_chain(
+                            store,
+                            config,
+                            roe,
+                            args.plan,
+                            step,
+                            token,
+                            args.actor,
+                        )
+                    )
                 else:
                     results.append(execute_action(store, config, roe, request))
             if args.dry_run:
                 outcome = {"steps": results}
-                if has_tier_b:
+                if needs_dry_run:
                     digest = plans_mod.step_digest(data)
                     plans_mod.mark_dry_run(store, args.plan, digest)
                     outcome["dry_run_digest"] = digest
@@ -934,6 +959,21 @@ def main(argv: list[str] | None = None) -> int:
             emit(
                 plans_mod.approve_dry_run(
                     store, args.plan_id, args.actor, config=config, signature=signature
+                )
+            )
+        elif args.command == "approve-action":
+            from .actions import tier_c as tier_c_mod
+
+            signature = args.signature.read_text().strip() if args.signature else None
+            ttl = args.valid_for if args.valid_for else config.agent.plan_ttl_hours
+            emit(
+                tier_c_mod.approve_action(
+                    store,
+                    args.token,
+                    args.actor,
+                    ttl_hours=ttl,
+                    config=config,
+                    signature=signature,
                 )
             )
         elif args.command == "roe":

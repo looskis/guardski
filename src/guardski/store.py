@@ -215,6 +215,23 @@ SCHEMA_V7 = """
 """
 
 
+SCHEMA_V8 = """
+    CREATE TABLE IF NOT EXISTS action_approvals (
+        token TEXT PRIMARY KEY,
+        plan_id TEXT REFERENCES plans(id),
+        step_ordinal INTEGER,
+        action_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        approved_by TEXT NOT NULL,
+        approved_at REAL NOT NULL,
+        expires_at REAL,
+        revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS action_approvals_step
+        ON action_approvals(plan_id, step_ordinal, revoked);
+"""
+
+
 def canonical(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
@@ -233,7 +250,7 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2, 3, 4, 5, 6, 7):
+        if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
             raise ValueError(f"Unsupported database schema version: {version}")
         self.db.executescript(SCHEMA_V1)
         if version < 2:
@@ -248,6 +265,8 @@ class Store:
             self._migrate_v6(from_version=5 if version >= 1 else 0)
         if version < 7:
             self._migrate_v7(from_version=6 if version >= 1 else 0)
+        if version < 8:
+            self._migrate_v8(from_version=7 if version >= 1 else 0)
 
     def _migrate_v2(self, from_version: int) -> None:
         with self.db:
@@ -291,6 +310,13 @@ class Store:
             self.db.execute("PRAGMA user_version=7")
             if from_version >= 1:
                 self.event("schema_migrated", {"from_version": from_version, "to_version": 7})
+
+    def _migrate_v8(self, from_version: int) -> None:
+        with self.db:
+            self.db.executescript(SCHEMA_V8)
+            self.db.execute("PRAGMA user_version=8")
+            if from_version >= 1:
+                self.event("schema_migrated", {"from_version": from_version, "to_version": 8})
 
     def close(self) -> None:
         self.db.close()

@@ -22,6 +22,7 @@ HOST_SCOPED_ACTIONS = frozenset(
         "prove.auth_bypass_read",
         "prove.marker_write",
         "prove.default_credential",
+        "chain.sequence",
     }
 )
 

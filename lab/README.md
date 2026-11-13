@@ -70,6 +70,18 @@ uv run guardski --config lab/guardski.lab.toml validate --plan <plan-id>
 Tier-B proofs require a dry-run and `approve-dry-run` before execution. The dispatcher
 enforces the gate; an unapproved plan cannot execute.
 
+Tier-C chains (`chain.sequence`) need dual RoE approval, a dry run, and one
+`approve-action` per instance before `validate` will run them:
+
+```sh
+uv run guardski --config lab/guardski.lab.toml validate --plan <plan-id> --dry-run
+uv run guardski --config lab/guardski.lab.toml approve-action <token> --actor lab
+uv run guardski --config lab/guardski.lab.toml validate --plan <plan-id> --actor lab
+```
+
+A chain also requires an open investigation and a live cited fact; without both it refuses
+to run. See `docs/tier-c.md`.
+
 ## 5. Topology and segmentation
 
 ```sh

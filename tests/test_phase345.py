@@ -6,7 +6,7 @@ import pytest
 
 from guardski.actions.limiter import ConcurrencyLimiter
 from guardski.actions.tier_b import CleanupRegistry, run_proof
-from guardski.actions.tier_c import TierCError, run_chain
+from guardski.actions.tier_c import TierCError
 from guardski.compliance import build_report, write_report
 from guardski.plans import PlanStateError, approve_dry_run, mark_dry_run
 from guardski.providers import ResilientProvider
@@ -94,11 +94,36 @@ def test_tier_b_success_registers_and_runs_cleanup(config, store):
 
 
 def test_tier_c_requires_dual_approval_and_actor(config, store):
+    from guardski.actions import tier_c
+    from guardski.roe import RoE
+
+    step = {
+        "ordinal": 0,
+        "proposed_action": "chain.sequence",
+        "proposed_tier": "C",
+        "parameters": {"hops": []},
+    }
+    single = RoE(
+        id="r",
+        issued_at=0,
+        expires_at=9999,
+        max_tier="C",
+        allowed_actions=("chain.sequence",),
+        approvals=({"actor": "alice"},),
+    )
     with pytest.raises(TierCError):
-        run_chain(store, "p", [], "alice", dual_approved=False)
+        tier_c.run_chain(store, config, single, "p", step, "token", "alice")
+
+    dual = RoE(
+        id="r",
+        issued_at=0,
+        expires_at=9999,
+        max_tier="C",
+        allowed_actions=("chain.sequence",),
+        approvals=({"actor": "alice"}, {"actor": "bob"}),
+    )
     with pytest.raises(TierCError):
-        run_chain(store, "p", [], "", dual_approved=True)
-    assert run_chain(store, "p", [], "alice", dual_approved=True) == []
+        tier_c.run_chain(store, config, dual, "p", step, "token", "")
 
 
 def test_compliance_report_over_evidence(config, store, tmp_path):

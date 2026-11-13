@@ -123,7 +123,7 @@ def execution_gate(store, plan_id, now=None):
         store.event("plan_not_approved", {"plan_id": plan_id, "check": "expired"})
         return False, "expired"
     data = json.loads(row["data_json"])
-    if any(step.get("proposed_tier") == "B" for step in data.get("steps", [])):
+    if any(step.get("proposed_tier") in ("B", "C") for step in data.get("steps", [])):
         if not row["dry_run_approved_at"] or not row["dry_run_digest"]:
             store.event("plan_not_approved", {"plan_id": plan_id, "check": "dry_run"})
             return False, "dry_run"

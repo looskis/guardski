@@ -77,6 +77,22 @@ high-privilege session against an explicit URL list (GET-only) to find authoriza
 differences. Response bodies are hashed and discarded. See
 [authenticated sessions](docs/sessions.md).
 
+## Tier-C chaining (opt-in)
+
+Tier-C composes the existing Tier-A/B catalog across more than one asset. It is not a new
+offensive primitive: a chain cannot recurse, widen scope, spawn scanner subprocesses, or
+bypass the policy gate. It requires a dual-signed RoE (`max_tier = "C"`), an approved plan
+with a matching dry run, one explicit `approve-action` per instance, an open investigation,
+live cited facts, and a passing `policy.authorize` for every hop. Cleanup is verified;
+a failed marker cleanup is a critical event that fails the plan. See
+[Tier-C chaining](docs/tier-c.md).
+
+```sh
+guardski validate --plan <plan-id> --dry-run     # prints approval_token per chain step
+guardski approve-action <approval-token> --actor alice
+guardski validate --plan <plan-id> --actor alice
+```
+
 ## Quick start
 
 Requirements: Linux or macOS, Python 3.12+, and the scanner binaries required by

@@ -39,8 +39,13 @@ def _prove(transport, request, secrets=None):
         result = transport.prove(request.action_id, request, secrets)
     else:
         from .prove import Prover
+        from .tier_b import CleanupRegistry
 
-        result = Prover().prove(request.action_id, request, secrets)
+        registry = CleanupRegistry()
+        result = Prover().prove(request.action_id, request, secrets, registry=registry)
+        failures = registry.run_all()
+        if failures:
+            return ActionResult("failed", "cleanup_failed: " + "; ".join(failures))
     return ActionResult(
         result.get("status", "succeeded"),
         result.get("detail", "proof"),
@@ -358,9 +363,25 @@ def execute(
         )
         # A monitored abort is a failure, never refutation credit (SPEC §5.4, §5.7).
         result = ActionResult("failed", f"monitor_anomaly: {reason}")
+    if result.detail.startswith("cleanup_failed"):
+        # A failed cleanup means the target may be in an unknown state (SPEC §6, §9).
+        store.event("cleanup_failed", {"action_id": request.action_id})
+        notify_mod.emit(
+            store,
+            config,
+            "cleanup_failed",
+            "critical",
+            f"Action {request.action_id} failed to clean up: {result.detail}",
+            {"action_id": request.action_id},
+            now=now,
+        )
+        if request.plan_id:
+            store.db.execute("UPDATE plans SET status='failed' WHERE id=?", (request.plan_id,))
     out_facts = _record_facts(store, request, action_row, result, now) if result.facts else []
     outcome = None
-    if result.detail == "reachable" and request.finding_ids:
+    if result.detail.startswith("cleanup_failed") and request.finding_ids:
+        outcome = "cleanup_failed"
+    elif result.detail == "reachable" and request.finding_ids:
         outcome = "confirmed"
     elif result.detail == "unreachable" and request.finding_ids:
         outcome = "refuted"

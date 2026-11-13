@@ -142,6 +142,29 @@ SCHEMAS = {
         "properties": {"url": {"type": "string"}, "credential_id": {"type": "string"}},
         "additionalProperties": False,
     },
+    "chain.sequence": {
+        "type": "object",
+        "required": ["hops"],
+        "properties": {
+            "hops": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "required": ["action_id", "targets"],
+                    "properties": {
+                        "action_id": {"type": "string"},
+                        "targets": {"type": "array", "items": {"type": "string"}},
+                        "asset_ids": {"type": "array", "items": {"type": "string"}},
+                        "parameters": {"type": "object"},
+                        "credential_ids": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "additionalProperties": False,
+    },
 }
 RECON_SPECS = (
     _spec("recon.nmap_rescan", "A", OBJECT, True, True),
@@ -167,6 +190,20 @@ PROVE_SPECS = (
 )
 
 for _action in PROVE_SPECS:
+    _register(_action)
+
+# Tier-C is a composition, not a new offensive primitive: a chain may only sequence
+# already-cataloged Tier-A/B hops. Scanner subprocesses and chains themselves are excluded,
+# so a chain cannot widen scope, recurse, or spawn an unbounded scan (SPEC §9).
+CHAIN_HOP_ACTIONS = tuple(
+    action_id
+    for action_id in CATALOG
+    if CATALOG[action_id]["tier"] in ("A", "B")
+    and action_id not in ("recon.nmap_rescan", "recon.nuclei_targeted")
+)
+CHAIN_SPECS = (_spec("chain.sequence", "C", OBJECT, False, True),)
+
+for _action in CHAIN_SPECS:
     _register(_action)
 
 for _action_id, _schema in SCHEMAS.items():
