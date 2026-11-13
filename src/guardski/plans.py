@@ -127,7 +127,31 @@ def execution_gate(store, plan_id, now=None):
         if not row["dry_run_approved_at"] or not row["dry_run_digest"]:
             store.event("plan_not_approved", {"plan_id": plan_id, "check": "dry_run"})
             return False, "dry_run"
+        if row["dry_run_digest"] != step_digest(data):
+            store.event("plan_not_approved", {"plan_id": plan_id, "check": "dry_run_stale"})
+            return False, "dry_run_stale"
     return True, None
+
+
+def step_digest(data: dict) -> str:
+    """Hash the executable step set the dry run approved.
+
+    Editing a step (action, targets, parameters) changes this digest, which invalidates a
+    prior dry-run approval (SPEC §6).
+    """
+    steps = sorted(
+        (
+            step.get("ordinal", ordinal),
+            step.get("proposed_action", ""),
+            step.get("proposed_tier", ""),
+            sorted(step.get("targets", [])),
+            sorted(step.get("asset_ids", [])),
+            json.dumps(step.get("parameters", {}), sort_keys=True),
+        )
+        for ordinal, step in enumerate(data.get("steps", []))
+    )
+    canonical = json.dumps(steps, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def mark_dry_run(store, plan_id, dry_run_digest, now=None):

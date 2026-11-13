@@ -13,7 +13,7 @@ from ..policy import authorize
 from ..providers import _schema
 from . import CATALOG, ActionResult, tier_a
 from .limiter import ConcurrencyLimiter
-from .monitor import ExecutionMonitor
+from .monitor import ExecutionMonitor, Signal
 
 _LIMITERS = {}
 
@@ -68,6 +68,62 @@ def _artifact_hash(value: dict) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def _addr_port(request):
+    addr = request.parameters.get("addr") or (request.targets[0] if request.targets else "")
+    port = request.parameters.get("port")
+    return str(addr or ""), port
+
+
+def _prior_reachability(store, request):
+    """Prime the monitor from the newest reachability fact for this target.
+
+    `None` means there is no prior evidence, so the first failed probe establishes the
+    baseline instead of being reported as distress (SPEC §5.4).
+    """
+    addr, port = _addr_port(request)
+    if not addr:
+        return None
+    subjects = [f"{addr}:{port}/tcp"] if port else []
+    subjects.append(addr)
+    for subject in subjects:
+        row = store.db.execute(
+            "SELECT value_json FROM asset_facts WHERE kind='reachability' AND subject=? "
+            "ORDER BY last_seen DESC LIMIT 1",
+            (subject,),
+        ).fetchone()
+        if row is not None:
+            try:
+                return bool(json.loads(row["value_json"]).get("tcp_connect"))
+            except (ValueError, TypeError):
+                return None
+    return None
+
+
+def _signal_from_result(result: ActionResult) -> Signal:
+    """Translate what the action observed into a monitor signal."""
+    reachable = None
+    latency = None
+    response_bytes = 0
+    error = result.status == "failed"
+    for kind, _addr, _port, value in result.facts:
+        if kind == "reachability":
+            reachable = bool(value.get("tcp_connect"))
+            latency = value.get("latency_ms")
+        elif kind == "service_banner":
+            try:
+                response_bytes = max(response_bytes, int(value.get("bytes") or 0))
+            except (TypeError, ValueError):
+                pass
+        elif kind == "http_metadata" and value.get("status") is None:
+            error = True
+    return Signal(
+        latency_ms=latency,
+        error=error,
+        response_bytes=response_bytes,
+        reachable=reachable,
+    )
 
 
 def _record_facts(store, request, action_id, result, now):
@@ -250,7 +306,9 @@ def execute(
         {"action_id": request.action_id, "roe_id": roe.id},
         now=now,
     )
-    monitor = monitor or ExecutionMonitor(config.monitor, config.agent)
+    monitor = monitor or ExecutionMonitor(
+        config.monitor, config.agent, was_reachable=_prior_reachability(store, request)
+    )
     secrets = {}
     for credential_id in request.credential_ids:
         try:
@@ -275,6 +333,31 @@ def execute(
             result = ActionResult("failed", f"{type(exc).__name__}: {exc}")
         finally:
             limiter.release()
+    monitor.observe(_signal_from_result(result))
+    if monitor.should_abort():
+        reason = monitor.abort_reason()
+        observed = monitor.last_observed
+        store.event(
+            "monitor_anomaly",
+            {
+                "action_id": request.action_id,
+                "signal_kind": reason,
+                "observed_value": observed["observed_value"],
+                "threshold": observed["threshold"],
+                "aborted": True,
+            },
+        )
+        notify_mod.emit(
+            store,
+            config,
+            "monitor_anomaly",
+            "warning",
+            f"Action {request.action_id} aborted by monitor: {reason}",
+            {"action_id": request.action_id, "signal_kind": reason},
+            now=now,
+        )
+        # A monitored abort is a failure, never refutation credit (SPEC §5.4, §5.7).
+        result = ActionResult("failed", f"monitor_anomaly: {reason}")
     out_facts = _record_facts(store, request, action_row, result, now) if result.facts else []
     outcome = None
     if result.detail == "reachable" and request.finding_ids:

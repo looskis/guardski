@@ -231,3 +231,87 @@ def build_provider(config, store=None, sleep: Callable | None = None) -> Resilie
 
         raw = OpenAIProvider(config.model)
     return ResilientProvider(raw, config.model, store=store, sleep=sleep)
+
+
+def probe(config, env=None, opener=None) -> dict:
+    """Probe the configured runtime and report what it actually offers (SPEC §4.2.2).
+
+    The endpoint is asked for its model list; no plan is generated and the API key is
+    never recorded. A failure is returned as data so the caller records it as evidence.
+    """
+    import json
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    model = config.model
+    host = urlsplit(model.endpoint).hostname or ""
+    features = {
+        "structured_output": model.structured_output,
+        "json_schema": model.structured_output in ("json_schema", "grammar"),
+        "grammar": bool(model.grammar_path) or model.structured_output == "grammar",
+        "input_token_budget": model.input_token_budget,
+        "max_tokens": model.max_tokens,
+        "max_retries": model.max_retries,
+        "repair_turns": model.repair_turns,
+        "streaming": None,
+    }
+    result = {
+        "provider": model.provider,
+        "endpoint": model.endpoint,
+        "endpoint_host": host,
+        "model_id": model.model_id,
+        "features": features,
+        "reachable": None,
+        "models": [],
+        "configured_model_available": None,
+        "error": None,
+    }
+    if model.provider == "stub":
+        result.update(
+            reachable=True,
+            models=[model.model_id],
+            configured_model_available=True,
+            source="stub",
+        )
+        return result
+
+    from .openai import api_key
+
+    key = api_key(env)
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    request = urllib.request.Request(model.endpoint.rstrip("/") + "/models", headers=headers)
+    fetch = opener or urllib.request.urlopen
+    try:
+        with fetch(request, timeout=min(10, model.timeout_seconds)) as response:
+            payload = json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        result.update(reachable=True, error=f"http_{exc.code}")
+        return result
+    except TimeoutError:
+        result.update(reachable=False, error="timeout")
+        return result
+    except (urllib.error.URLError, OSError) as exc:
+        result.update(reachable=False, error=f"network: {exc}")
+        return result
+    except ValueError as exc:
+        result.update(reachable=True, error=f"invalid_json: {exc}")
+        return result
+
+    entries = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        entries = payload.get("models") if isinstance(payload, dict) else None
+    models = []
+    for entry in entries or []:
+        if isinstance(entry, dict):
+            name = entry.get("id") or entry.get("name") or entry.get("model")
+            if name:
+                models.append(str(name))
+        elif isinstance(entry, str):
+            models.append(entry)
+    result.update(
+        reachable=True,
+        models=models,
+        configured_model_available=(model.model_id in models) if models else None,
+    )
+    return result

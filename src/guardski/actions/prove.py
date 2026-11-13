@@ -48,6 +48,26 @@ class Prover:
             return self.credential(params, secrets)
         return {"status": "failed", "detail": "unknown_action"}
 
+    def simulate(self, request):
+        """A defensible "I could do X" result that touches no target (SPEC §6)."""
+        plans = {
+            "prove.ssrf_canary": "request the URL with a loopback canary parameter and "
+            "record whether the canary is hit",
+            "prove.auth_bypass_read": "fetch the URL without credentials and record only the "
+            "body SHA-256 and length",
+            "prove.marker_write": "create a unique marker, then delete it and confirm removal",
+            "prove.default_credential": "attempt one authenticated request with the named "
+            "credential reference",
+        }
+        return {
+            "action_id": request.action_id,
+            "would": plans.get(request.action_id, "unknown proof action"),
+            "targets": list(request.targets),
+            "parameter_keys": sorted(request.parameters),
+            "network": True,
+            "cleanup_required": request.action_id in ("prove.marker_write",),
+        }
+
     def ssrf(self, params):
         url = params.get("url", "")
         param = params.get("param", "url")

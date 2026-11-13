@@ -652,14 +652,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1 if coverage or findings else 0
         elif args.command == "model-probe":
+            from .providers import probe as probe_model
+
+            result = probe_model(config)
             store.event(
                 "model_probe",
                 {
                     "model_id": config.model.model_id,
-                    "features": {"structured_output": config.model.structured_output},
+                    "features": {
+                        **result["features"],
+                        "reachable": result["reachable"],
+                        "configured_model_available": result["configured_model_available"],
+                        "error": result["error"],
+                    },
                 },
             )
-            emit({"model_id": config.model.model_id, "endpoint": config.model.endpoint})
+            emit(result)
+            return 0 if result["reachable"] else 1
         elif args.command == "facts":
             if args.action == "import":
                 import time as _time
@@ -753,6 +762,7 @@ def main(argv: list[str] | None = None) -> int:
 
             from .actions import CATALOG, ActionRequest
             from .actions.executor import execute as execute_action
+            from .actions.prove import Prover
             from .policy import authorize
             from .roe import load_roe
 
@@ -761,7 +771,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Unknown plan")
             data = json.loads(row["data_json"])
             roe = load_roe(Path(config.roe.path))
+            prover = Prover()
             results = []
+            has_tier_b = False
             for step in data.get("steps", []):
                 action = step.get("proposed_action")
                 if action == "narrative_only" or action not in CATALOG:
@@ -775,18 +787,30 @@ def main(argv: list[str] | None = None) -> int:
                     plan_id=args.plan,
                     step_ordinal=step.get("ordinal"),
                 )
+                tier_b = CATALOG[action]["tier"] == "B"
+                has_tier_b = has_tier_b or tier_b
                 if args.dry_run:
                     decision = authorize(request, roe, _time.time(), max_tier=config.agent.max_tier)
-                    results.append(
-                        {
-                            "action": action,
-                            "allowed": decision.allowed,
-                            "reason": decision.reason_code,
-                        }
-                    )
+                    entry = {
+                        "action": action,
+                        "allowed": decision.allowed,
+                        "reason": decision.reason_code,
+                    }
+                    if tier_b:
+                        entry["simulation"] = prover.simulate(request)
+                    results.append(entry)
                 else:
                     results.append(execute_action(store, config, roe, request))
-            emit(results)
+            if args.dry_run:
+                outcome = {"steps": results}
+                if has_tier_b:
+                    digest = plans_mod.step_digest(data)
+                    plans_mod.mark_dry_run(store, args.plan, digest)
+                    outcome["dry_run_digest"] = digest
+                    outcome["next"] = f"approve-dry-run {args.plan} --actor <name>"
+                emit(outcome)
+            else:
+                emit(results)
         elif args.command == "investigations":
             emit(
                 [

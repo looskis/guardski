@@ -35,6 +35,20 @@ All notable changes to Guardski are documented here. The format follows
 
 ### Fixed
 
+- The execution monitor is now fed a signal from every action result, so latency, error
+  rate, target unavailability, and oversized responses actually abort. An abort writes
+  `monitor_anomaly`, discards the action's facts, and counts as a failed action — never as
+  refutation credit. A first-ever unreachable probe establishes a baseline instead of
+  being reported as distress.
+- `guardski validate --plan <id> --dry-run` now records the `dry_run_digest` for Tier-B
+  plans, and the execution gate requires that digest to match the current step set.
+  Editing a step invalidates the prior dry-run approval instead of silently reusing it.
+- The OpenAI-compatible provider forwards the real JSON schema (or GBNF grammar) in the
+  request body, sends an API key from `GUARDSKI_MODEL_API_KEY`/`OPENAI_API_KEY` when
+  present, and rejects an over-budget prompt before making the call.
+- `guardski model-probe` now queries the runtime's model list, reports reachability and
+  whether the configured model is available, and exits non-zero when the endpoint cannot
+  be reached, instead of echoing configured values.
 - Scope enforcement now validates hostname and URL targets against `scope_allow` and
   `scope_exclude` (exact host or subdomain, never a suffix-confusion match) and applies
   the same rules to credential scope. Previously only IP-literal targets were checked,
