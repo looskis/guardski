@@ -25,6 +25,13 @@ All notable changes to Guardski are documented here. The format follows
   email, normalized name), and maps active findings to repository-fixable rules. It
   distinguishes high-confidence website repos from candidate repos and never counts
   archived, disabled, private, or forked repositories.
+- `guardski session` supports operator-captured authenticated sessions by file reference
+  (JSON, Playwright storage-state cookies, Netscape cookie jar, or raw headers). Cookies
+  are filtered by domain/path/`Secure`/expiry, every URL must match the registered scope,
+  metadata and private destinations are blocked unless explicitly allowed for an owned
+  lab, and `session diff` compares a low- and high-privilege session with GET-only
+  requests, retaining status/length/hash rather than response bodies. Guardski never
+  creates accounts, accepts terms, or automates login. See `docs/sessions.md`.
 
 ### Fixed
 

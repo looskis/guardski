@@ -12,7 +12,7 @@ from . import rbac
 # Guardski persists only a reference, never a value (decision 4). The value is resolved at
 # execution time through a pluggable backend: safeski:NAME, env:NAME, or file:/path.
 
-KINDS = ("password", "api_key", "certificate", "ssh_key")
+KINDS = ("password", "api_key", "certificate", "ssh_key", "web_session")
 SCHEMES = ("safeski", "env", "file")
 
 

@@ -25,6 +25,7 @@ from . import metrics as metrics_mod
 from . import plans as plans_mod
 from . import roe as roe_mod
 from . import sbom as sbom_mod
+from . import sessions as sessions_mod
 from . import topology as topology_mod
 from .config import load_config, write_starter
 from .evidence import export_bundle, sign_bundle, verify_bundle, verify_bundle_signature
@@ -252,6 +253,24 @@ def parser() -> argparse.ArgumentParser:
     cred.add_argument("--ref")
     cred.add_argument("--actor")
     cred.add_argument("--signature", type=Path)
+    session = commands.add_parser("session", help="Operator-provided authenticated web sessions")
+    sess = session.add_subparsers(dest="session_action", required=True)
+    sess_check = sess.add_parser("check", help="Validate session material (no values shown)")
+    sess_check.add_argument("--credential", required=True)
+    sess_headers = sess.add_parser("headers", help="Show headers for one in-scope URL")
+    sess_headers.add_argument("--credential", required=True)
+    sess_headers.add_argument("--url", required=True)
+    sess_headers.add_argument("--allow-private", action="store_true")
+    sess_headers.add_argument("--show-values", action="store_true")
+    sess_diff = sess.add_parser("diff", help="Compare a low- and high-privilege session (GET-only)")
+    sess_diff.add_argument("--baseline", required=True)
+    sess_diff.add_argument("--candidate", required=True)
+    sess_diff.add_argument("--urls", required=True, type=Path)
+    sess_diff.add_argument("--output", required=True, type=Path)
+    sess_diff.add_argument("--allow-private", action="store_true")
+    sess_diff.add_argument("--timeout", type=float, default=15.0)
+    sess_diff.add_argument("--delay", type=float, default=0.5)
+    sess_diff.add_argument("--keep-query", action="store_true")
     report = commands.add_parser("report", help="Render a compliance report pack")
     report.add_argument("--framework", choices=["pci", "ctem", "soc2"], required=True)
     report.add_argument("--output", required=True)
@@ -929,6 +948,50 @@ def main(argv: list[str] | None = None) -> int:
                     signature=args.signature.read_text().strip() if args.signature else None,
                 )
                 emit({"revoked": args.credential_id})
+        elif args.command == "session":
+            if args.session_action == "diff":
+                urls = [line.strip() for line in args.urls.read_text(encoding="utf-8").splitlines()]
+                report = sessions_mod.compare_sessions(
+                    store,
+                    config,
+                    args.baseline,
+                    args.candidate,
+                    urls,
+                    allow_private=args.allow_private,
+                    timeout=args.timeout,
+                    delay=args.delay,
+                    keep_query=args.keep_query,
+                )
+                paths = sessions_mod.write_diff(report, args.output)
+                emit({"summary": report["summary"], "urls": report["urls"], **paths})
+                return 1 if report["summary"].get("candidate_more_access") else 0
+            text = credentials_mod.resolve_credential(store, config, args.credential)
+            material = sessions_mod.parse_material(text)
+            scope = credentials_mod.metadata(store).get(args.credential, {}).get("scope", [])
+            if args.session_action == "check":
+                emit(
+                    {
+                        "format": material.source_format,
+                        "headers": sorted(material.headers),
+                        "cookies": [
+                            {
+                                "name": cookie.name,
+                                "domain": cookie.domain,
+                                "path": cookie.path,
+                                "secure": cookie.secure,
+                                "expires": cookie.expires,
+                            }
+                            for cookie in material.cookies
+                        ],
+                        "scope": scope,
+                    }
+                )
+            else:
+                headers = sessions_mod.headers_for_url(
+                    material, args.url, scope, allow_private=args.allow_private
+                )
+                view = headers if args.show_values else {name: "<redacted>" for name in headers}
+                emit({"url": args.url, "headers": view})
         elif args.command == "report":
             emit(compliance_mod.write_report(store, config, args.framework, args.output))
         elif args.command == "sbom":

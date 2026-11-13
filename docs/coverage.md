@@ -31,7 +31,7 @@ can exist without a CVE.
 | OS and application packages | Trivy rootfs/filesystem/container/SBOM scans | Agent deployment on every host; Windows/macOS-specific authenticated checks |
 | IaC and container configuration | Trivy built-in checks on readable files | Runtime hardening, cloud-account posture, comprehensive CIS benchmarks |
 | Secrets | Trivy working-tree detection, redacted retained matches | Gitleaks/TruffleHog across Git history; rotation verification |
-| Running web services | Approved Nuclei HTTP/TLS/TCP/DNS templates | Authenticated application coverage, business logic, ZAP sessions and API specs |
+| Running web services | Approved Nuclei HTTP/TLS/TCP/DNS templates; operator-provided session diffing for GET-only authorization checks | Login automation, JavaScript execution, mutation, API specs, and business logic |
 | Network | Nmap TCP connect/service inventory for explicit scope | UDP, authenticated appliance assessment, network segmentation verification |
 | Source-code security | No native SAST adapter yet | Semgrep CE or licensed CodeQL; language/build-specific validation |
 | GitHub security | No GitHub connector or alert ingestion yet | Dependabot, code-scanning, secret-scanning alert synchronization |
@@ -152,8 +152,10 @@ lab described in `lab/README.md`.
 - **Agent eval harness.** `guardski eval` runs deterministic scenarios (KEV prioritization,
   illegal action rejection, coverage-gap honesty, plan dedup) with the stub provider.
 
-Still out of scope or not implemented: authenticated application/business-logic testing,
-live cloud/identity/CMDB connectors, WinRM, a UI, and multi-host fleet aggregation.
+Still out of scope or not implemented: full authenticated application/business-logic
+testing (operator-provided session diffing covers GET-only authorization checks; there is
+no login automation or JS execution), live cloud/identity/CMDB connectors, WinRM, a UI,
+and multi-host fleet aggregation.
 
 ## External surface triage (passive)
 
@@ -169,3 +171,14 @@ companies are excluded from outreach reports by default. See
 
 This workflow does not turn Guardski into a mass bug-bounty scanner. It does not provide
 authorization, safe harbor, or a substitute for reading a program's scope.
+
+## Authenticated web sessions (authorized)
+
+`guardski session` accepts operator-captured session material by file reference: JSON,
+Playwright storage-state cookies, Netscape cookie jars, or raw headers. Cookies are
+filtered by domain, path, `Secure`, and expiry; every URL must match the registered scope;
+metadata and private destinations are blocked unless `--allow-private` is explicit for an
+owned lab. `session diff` compares a low- and high-privilege session against an explicit
+URL list with GET-only requests, stores status/length/hash (never bodies), and flags
+`candidate_more_access` leads for human verification. Guardski does not create accounts,
+accept terms, solve MFA, or automate login. See [authenticated sessions](sessions.md).

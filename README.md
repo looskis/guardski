@@ -67,6 +67,16 @@ repositories to companies and identify findings that are fixable via a pull requ
 instead of email. See [external surface triage](docs/exposure.md) for the authorization
 states, commands, severity rules, PR-ability caveats, and limitations.
 
+## Authenticated sessions
+
+`guardski session` supports authorized authenticated testing without creating accounts or
+automating login. An operator logs in with their own account, exports cookies/headers to a
+`0600` file, and registers only a file reference. Guardski scope-filters the cookies and
+headers, blocks metadata/private destinations by default, and can compare a low- and
+high-privilege session against an explicit URL list (GET-only) to find authorization
+differences. Response bodies are hashed and discarded. See
+[authenticated sessions](docs/sessions.md).
+
 ## Quick start
 
 Requirements: Linux or macOS, Python 3.12+, and the scanner binaries required by
