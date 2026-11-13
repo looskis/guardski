@@ -9,4 +9,5 @@ build/
 .guardski/
 /guardski.toml
 evidence-*.zip
+runs/
 .DS_Store

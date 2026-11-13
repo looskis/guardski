@@ -154,3 +154,18 @@ lab described in `lab/README.md`.
 
 Still out of scope or not implemented: authenticated application/business-logic testing,
 live cloud/identity/CMDB connectors, WinRM, a UI, and multi-host fleet aggregation.
+
+## External surface triage (passive)
+
+`guardski exposure` adds a non-intrusive, authorization-aware workflow for third-party
+lists. It fetches the homepage, both `security.txt` locations, and TLS metadata; it never
+submits payloads, enumerates paths, or validates suspected secrets. Findings are limited
+to what those public responses show (TLS validity/expiry, HTTPS enforcement, cookie flags,
+mixed active content, baseline headers, unvalidated secret-pattern matches) plus disclosure
+routing. A linked VDP is recorded as `vdp_listed` and still requires a human review and a
+signed RoE before any active `web`/`network` scan. Parked, unreachable, and inactive
+companies are excluded from outreach reports by default. See
+[external surface triage](exposure.md).
+
+This workflow does not turn Guardski into a mass bug-bounty scanner. It does not provide
+authorization, safe harbor, or a substitute for reading a program's scope.

@@ -56,6 +56,15 @@ Nmap observations are **INFO inventory**, not CVE findings. Nuclei coverage is o
 as broad as the selected templates. Filesystem secret scanning covers the working
 tree; it does not scan every historical Git commit. No scanner detects everything.
 
+## External surface triage
+
+`guardski exposure` covers the third-party edge of the same problem: importing a list of
+companies, making only public read-only requests, discovering each company's
+`security.txt`/VDP/bounty channel, and rendering disclosure-ready reports. It never
+submits payloads, enumerates paths, or validates a secret, and a discovered VDP is
+**not** treated as authorization. See [external surface triage](docs/exposure.md) for the
+authorization states, commands, severity rules, and limitations.
+
 ## Quick start
 
 Requirements: Linux or macOS, Python 3.12+, and the scanner binaries required by

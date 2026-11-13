@@ -95,3 +95,54 @@ def test_denies_bad_credentials():
 
 def test_denies_invalid_signature():
     assert authorize(req(), roe(), NOW, signature_ok=False).reason_code == "roe_invalid"
+
+
+def test_hostname_scope_is_enforced():
+    web = roe(scope_allow=("example.com",), allowed_actions=("confirm.http_status",))
+    action = req(action="confirm.http_status", targets=("https://api.example.com/v1",))
+    assert authorize(action, web, NOW).allowed
+    action = req(action="confirm.http_status", targets=("example.com",))
+    assert authorize(action, web, NOW).allowed
+    for target in (
+        "https://example.com.evil.test/",
+        "https://evil-example.com/",
+        "https://other.test/",
+        "sub.example.com@evil.test/",
+    ):
+        decision = authorize(req(action="confirm.http_status", targets=(target,)), web, NOW)
+        assert decision.reason_code == "target_out_of_scope", target
+
+
+def test_hostname_exclusion_is_enforced():
+    web = roe(
+        scope_allow=("example.com",),
+        scope_exclude=("admin.example.com",),
+        allowed_actions=("confirm.http_status",),
+    )
+    allowed = req(action="confirm.http_status", targets=("https://api.example.com/",))
+    assert authorize(allowed, web, NOW).allowed
+    blocked = req(action="confirm.http_status", targets=("https://admin.example.com/",))
+    assert authorize(blocked, web, NOW).reason_code == "target_excluded"
+
+
+def test_hostname_requires_a_hostname_or_cidr_in_scope():
+    web = roe(scope_allow=("10.0.0.0/24",), allowed_actions=("confirm.http_status",))
+    action = req(action="confirm.http_status", targets=("https://example.com/",))
+    assert authorize(action, web, NOW).reason_code == "target_out_of_scope"
+
+
+def test_credential_scope_accepts_hostnames():
+    web = roe(
+        scope_allow=("example.com",),
+        credentials=("cred-1",),
+        allowed_actions=("confirm.http_status",),
+    )
+    action = req(
+        action="confirm.http_status",
+        targets=("https://api.example.com/",),
+        credential_ids=("cred-1",),
+    )
+    creds = {"cred-1": {"scope": ["api.example.com"], "expires_at": NOW + 10}}
+    assert authorize(action, web, NOW, credentials=creds).allowed
+    wrong = {"cred-1": {"scope": ["other.example.com"], "expires_at": NOW + 10}}
+    assert authorize(action, web, NOW, credentials=wrong).reason_code == "credential_out_of_scope"

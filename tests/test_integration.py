@@ -224,8 +224,8 @@ def test_tls_and_auth_facts(config, store):
     auth = ActionRequest(
         action_id="recon.auth_check",
         tier="A",
-        targets=("https://x",),
-        parameters={"url": "https://x", "credential": {"username": "a", "value": "b"}},
+        targets=("https://10.0.0.5/",),
+        parameters={"url": "https://10.0.0.5/", "credential": {"username": "a", "value": "b"}},
     )
     execute(store, config, tls_roe(), auth, transport=FakeRecon(), now=NOW)
     kinds = {row[0] for row in store.db.execute("SELECT kind FROM asset_facts").fetchall()}

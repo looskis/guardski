@@ -4,6 +4,37 @@ All notable changes to Guardski are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `guardski exposure`: authorization-aware external surface triage for third-party
+  company lists. It imports text/JSON/JSONL/CSV manifests, enriches slugs and former
+  names from the public yc-oss dataset, performs read-only public probes, discovers
+  `security.txt`/VDP/bounty channels, records human-reviewed authorizations with an
+  evidence URL and expiry, emits unsigned RoE/config drafts, and renders TLP:CLEAR
+  disclosure reports with JSON sidecars, `outreach.csv`, and a portfolio summary.
+  See `docs/exposure.md`.
+- Passive checks cover TLS validity/expiry, HTTPS enforcement, HSTS/CSP/XCTO/Referrer-Policy,
+  session-cookie flags, mixed active content, banner disclosure, and boundary-checked
+  secret-pattern matches. Private/loopback/link-local destinations are rejected, redirects
+  are capped, response size is bounded, and parked/unreachable/inactive companies are
+  excluded from outreach reports by default.
+
+### Fixed
+
+- Scope enforcement now validates hostname and URL targets against `scope_allow` and
+  `scope_exclude` (exact host or subdomain, never a suffix-confusion match) and applies
+  the same rules to credential scope. Previously only IP-literal targets were checked,
+  so a hostname target bypassed RoE scope entirely. Asset-local actions still accept
+  non-network asset identifiers.
+
+### Security
+
+- Secret-pattern matches now require standalone token boundaries, so base64/WASM blobs
+  no longer produce false exposed-credential findings. Values are truncated in retained
+  records and are never validated against a live service.
+
 ## [0.1.1] - 2026-10-18
 
 ### Added

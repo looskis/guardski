@@ -17,6 +17,7 @@ from . import cmdb as cmdb_mod
 from . import compliance as compliance_mod
 from . import credentials as credentials_mod
 from . import eval as eval_mod
+from . import exposure as exposure_mod
 from . import identity as identity_mod
 from . import ingest as ingest_mod
 from . import intel as intel_mod
@@ -48,6 +49,69 @@ def parser() -> argparse.ArgumentParser:
     init_cmd.add_argument("--path", type=Path, default=Path("guardski.toml"))
     init_cmd.add_argument("--force", action="store_true", help="Overwrite an existing file")
     commands.add_parser("run", help="Run the persistent scheduler")
+    exposure = commands.add_parser(
+        "exposure", help="Passive external-surface triage and disclosure routing"
+    )
+    exp = exposure.add_subparsers(dest="exposure_action", required=True)
+    exp_import = exp.add_parser("import", help="Import a company/target manifest")
+    exp_import.add_argument("input", type=Path)
+    exp_import.add_argument("--yc-data", type=Path)
+    exp_import.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_probe = exp.add_parser("probe", help="Probe public pages (read-only GET + TLS)")
+    exp_probe.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_probe.add_argument("--slug")
+    exp_probe.add_argument("--authorization", choices=exposure_mod.AUTHORIZATION_STATES)
+    exp_probe.add_argument("--status")
+    exp_probe.add_argument("--limit", type=int)
+    exp_probe.add_argument("--offset", type=int, default=0)
+    exp_probe.add_argument("--retry-errors", action="store_true")
+    exp_probe.add_argument("--concurrency", type=int, default=6)
+    exp_probe.add_argument("--rate-limit", type=float, default=3.0)
+    exp_probe.add_argument("--timeout", type=float, default=15.0)
+    exp_status = exp.add_parser("status", help="Summarize exposure coverage")
+    exp_status.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_findings = exp.add_parser("findings", help="List current exposure observations")
+    exp_findings.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_findings.add_argument("--slug")
+    exp_findings.add_argument("--min-severity", default="MEDIUM")
+    exp_findings.add_argument("--format", choices=["json", "csv"], default="json")
+    exp_report = exp.add_parser("report", help="Render disclosure-ready reports")
+    exp_report.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_report.add_argument("--slug")
+    exp_report.add_argument("--all", action="store_true", help="Include clean companies")
+    exp_report.add_argument("--include-nonlive", action="store_true")
+    exp_report.add_argument("--include-inactive", action="store_true")
+    exp_report.add_argument("--authorization", choices=exposure_mod.AUTHORIZATION_STATES)
+    exp_report.add_argument("--min-severity", default="MEDIUM")
+    exp_report.add_argument(
+        "--sender", default="an independent security researcher", help="Reporter name/contact"
+    )
+    exp_report.add_argument("--output", type=Path, default=Path("runs/reports"))
+    exp_channels = exp.add_parser("channels", help="List published security channels")
+    exp_channels.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_channels.add_argument("--format", choices=["json", "csv"], default="json")
+    exp_auth = exp.add_parser(
+        "authorize", help="Record a human-reviewed authorization for active testing"
+    )
+    exp_auth.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_auth.add_argument("--slug", required=True)
+    exp_auth.add_argument("--evidence", required=True)
+    exp_auth.add_argument("--reviewed-by", required=True)
+    exp_auth.add_argument("--expires", required=True)
+    exp_auth.add_argument("--scope", action="append", required=True)
+    exp_auth.add_argument("--notes", default="")
+    exp_auth.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Confirm that a human reviewed the program scope and time window",
+    )
+    exp_authorized = exp.add_parser("authorized", help="List active authorizations")
+    exp_authorized.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_roe = exp.add_parser(
+        "roe-draft", help="Emit unsigned RoE/config drafts for authorized and VDP-listed targets"
+    )
+    exp_roe.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_roe.add_argument("--output", type=Path, default=Path("runs/roe-drafts"))
     scan = commands.add_parser("scan", help="Scan configured targets once")
     scan.add_argument("--target")
     commands.add_parser("status", help="Show target coverage and daemon health")
@@ -193,6 +257,134 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def _run_exposure(args: argparse.Namespace) -> int:
+    action = args.exposure_action
+    if action == "import":
+        companies = exposure_mod.load_manifest(args.input, args.yc_data)
+        store = exposure_mod.ExposureStore(args.db)
+        try:
+            for company in companies:
+                store.upsert_company(company)
+            store.db.commit()
+            emit(
+                {
+                    "imported": len(companies),
+                    "with_homepage": sum(1 for c in companies if c.homepage),
+                    "without_homepage": sum(1 for c in companies if not c.homepage),
+                    "db": str(args.db),
+                }
+            )
+        finally:
+            store.close()
+        return 0
+    store = exposure_mod.ExposureStore(args.db)
+    try:
+        if action == "probe":
+            if args.limit is not None and args.limit < 0:
+                raise ValueError("--limit must be non-negative")
+            emit(
+                exposure_mod.probe_all(
+                    store,
+                    limit=args.limit,
+                    offset=args.offset,
+                    slug=args.slug,
+                    authorization=args.authorization,
+                    status=args.status,
+                    retry_errors=args.retry_errors,
+                    concurrency=args.concurrency,
+                    rate_limit=args.rate_limit,
+                    timeout=args.timeout,
+                )
+            )
+        elif action == "status":
+            emit(store.summary())
+        elif action == "findings":
+            rows = [
+                dict(row) for row in store.findings(min_severity=args.min_severity, slug=args.slug)
+            ]
+            if args.format == "csv":
+                import csv
+
+                writer = csv.writer(sys.stdout)
+                writer.writerow(
+                    ["slug", "severity", "rule", "title", "location", "first_seen", "last_seen"]
+                )
+                for row in rows:
+                    writer.writerow(
+                        [
+                            row["slug"],
+                            row["severity"],
+                            row["rule"],
+                            row["title"],
+                            row["location"],
+                            row["first_seen"],
+                            row["last_seen"],
+                        ]
+                    )
+            else:
+                emit(rows)
+        elif action == "report":
+            written = exposure_mod.write_reports(
+                store,
+                args.output,
+                slug=args.slug,
+                min_severity=args.min_severity,
+                all_companies=args.all,
+                include_nonlive=args.include_nonlive,
+                include_inactive=args.include_inactive,
+                authorization=args.authorization,
+                sender=args.sender,
+            )
+            emit({"reports": len(written), "output": str(args.output), "items": written})
+        elif action == "channels":
+            rows = [dict(row) for row in store.channels()]
+            if args.format == "csv":
+                import csv
+
+                writer = csv.writer(sys.stdout)
+                writer.writerow(["slug", "name", "domain", "authorization", "channel", "evidence"])
+                for row in rows:
+                    writer.writerow(
+                        [
+                            row["slug"],
+                            row["name"],
+                            row["domain"],
+                            row["authorization"],
+                            row["contact"] or row["vdp_url"],
+                            row["authorization_evidence"],
+                        ]
+                    )
+            else:
+                emit(rows)
+        elif action == "authorize":
+            if not args.confirm:
+                raise ValueError(
+                    "authorize requires --confirm after reviewing the program scope and window"
+                )
+            expiration = datetime.fromisoformat(args.expires.replace("Z", "+00:00"))
+            if expiration.tzinfo is None:
+                raise ValueError("--expires requires an explicit timezone")
+            emit(
+                store.authorize(
+                    args.slug,
+                    evidence=args.evidence,
+                    reviewed_by=args.reviewed_by,
+                    scope=args.scope,
+                    expires_at=expiration.timestamp(),
+                    notes=args.notes,
+                )
+            )
+        elif action == "authorized":
+            emit([dict(row) for row in store.authorized()])
+        elif action == "roe-draft":
+            emit(exposure_mod.roe_draft(store, args.output))
+        else:  # pragma: no cover - argparse enforces the choices
+            raise ValueError(f"Unknown exposure action: {action}")
+    finally:
+        store.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     args = parser().parse_args(argv)
@@ -236,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             emit({"config": str(path), "next": f"guardski --config {path} check"})
             return 0
+        if args.command == "exposure":
+            return _run_exposure(args)
         config = load_config(args.config)
         if args.command == "check":
             required = sorted({t.engine for t in config.targets})

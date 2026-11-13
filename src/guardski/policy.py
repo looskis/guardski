@@ -3,9 +3,27 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from .actions import CATALOG, ActionRequest
 from .roe import RoE
+
+HOST_SCOPED_ACTIONS = frozenset(
+    {
+        "recon.nmap_rescan",
+        "recon.nuclei_targeted",
+        "recon.http_fingerprint",
+        "recon.tls_inspect",
+        "recon.auth_check",
+        "confirm.reachability",
+        "confirm.banner",
+        "confirm.http_status",
+        "prove.ssrf_canary",
+        "prove.auth_bypass_read",
+        "prove.marker_write",
+        "prove.default_credential",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -85,18 +103,26 @@ def authorize(
     if tier > ceiling:
         return Decision(False, "tier_too_high", tier)
     expanded = expand_targets(action.targets, roe.scope_allow)
+    allow_hosts = _host_patterns(roe.scope_allow)
+    exclude_hosts = _host_patterns(roe.scope_exclude)
+    host_scoped = action.action_id in HOST_SCOPED_ACTIONS
     for address in expanded:
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
+        host = address if _is_ip(address) else _hostname(address)
+        if _is_ip(host):
+            if not any(_in_cidr(host, c) for c in roe.scope_allow if _is_network(c)):
+                return Decision(False, "target_out_of_scope", address)
+            if any(_in_cidr(host, c) for c in roe.scope_exclude if _is_network(c)):
+                return Decision(False, "target_excluded", address)
             continue
-        if not any(ip in ipaddress.ip_network(c, strict=False) for c in roe.scope_allow):
+        if not host_scoped:
+            # Asset-local actions (for example an offline SBOM match) carry an
+            # asset identifier, not a network destination.
+            continue
+        if not host:
             return Decision(False, "target_out_of_scope", address)
-        if any(
-            ip in ipaddress.ip_network(c, strict=False)
-            for c in roe.scope_exclude
-            if "/" in c or _is_ip(c)
-        ):
+        if not _host_in(host, allow_hosts):
+            return Decision(False, "target_out_of_scope", address)
+        if _host_in(host, exclude_hosts):
             return Decision(False, "target_excluded", address)
     if not _in_window(roe, now):
         return Decision(False, "outside_time_window", str(now))
@@ -111,9 +137,15 @@ def authorize(
         if record.get("expires_at") is not None and record["expires_at"] <= now:
             return Decision(False, "credential_expired", credential_id)
         scope = record.get("scope", [])
+        cred_hosts = _host_patterns(tuple(scope))
         for address in expanded:
-            if not any(_in_cidr(address, c) for c in scope):
-                return Decision(False, "credential_out_of_scope", credential_id)
+            host = address if _is_ip(address) else _hostname(address)
+            if _is_ip(host):
+                if not any(_in_cidr(host, c) for c in scope if _is_network(c)):
+                    return Decision(False, "credential_out_of_scope", credential_id)
+            elif host_scoped:
+                if not _host_in(host, cred_hosts):
+                    return Decision(False, "credential_out_of_scope", credential_id)
     if budget is not None:
         if budget.tasks_this_hour >= roe.max_tasks_per_hour:
             return Decision(False, "budget_exhausted", "hourly")
@@ -130,6 +162,51 @@ def _is_ip(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _hostname(value: str) -> str:
+    """Extract a lowercase hostname from a URL, host:port pair, or bare host."""
+    text = value.strip().lower()
+    if not text:
+        return ""
+    if "://" in text:
+        return (urlsplit(text).hostname or "").rstrip(".")
+    if text.startswith("["):  # bracketed IPv6 literal
+        end = text.find("]")
+        return text[1:end] if end > 0 else ""
+    if text.count(":") == 1:
+        host, _, port = text.partition(":")
+        if port.isdigit():
+            return host.rstrip(".")
+    if text.count(":") > 1:  # bare IPv6 literal
+        return ""
+    return text.split("/", 1)[0].rstrip(".")
+
+
+def _is_network(value: str) -> bool:
+    try:
+        ipaddress.ip_network(value, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def _host_patterns(entries: tuple[str, ...]) -> list[str]:
+    patterns = []
+    for entry in entries:
+        if _is_network(entry):
+            continue
+        host = _hostname(entry)
+        if not host:
+            continue
+        if host.startswith("*."):
+            host = host[2:]
+        patterns.append(host)
+    return patterns
+
+
+def _host_in(host: str, patterns: list[str]) -> bool:
+    return any(host == pattern or host.endswith("." + pattern) for pattern in patterns)
 
 
 def _in_cidr(address: str, cidr: str) -> bool:
