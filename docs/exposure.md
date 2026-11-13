@@ -69,7 +69,35 @@ guardski exposure authorized --db .guardski/exposure.db
 # 6. Emit unsigned RoE/config drafts. authorized/ has scope; candidates/ is not
 #    authorization. Review and sign the RoE before scanning.
 guardski exposure roe-draft --db .guardski/exposure.db --output runs/roe-drafts
+
+# 7. Discover public GitHub repos for PR-based remediation (optional).
+guardski exposure github --db .guardski/exposure.db \
+  --status Active --limit 500 --output runs/reports/github
+
+# Re-verify metadata without re-fetching homepages.
+guardski exposure github --db .guardski/exposure.db --only-verify --refresh
 ```
+
+## PR-based remediation
+
+`exposure github` extracts GitHub links from already-probed homepages, verifies each
+owner/repo with the GitHub API (using `gh` authentication when available), and attributes
+ownership by repo homepage, owner website/email, or normalized name. It only counts a
+repository as PR-able when it is public, not archived, not disabled, and not a fork.
+
+It then looks for website-surface markers (`netlify.toml`, `vercel.json`, `_headers`,
+`next.config.*`, `middleware.*`, `public/`, `index.html`, IaC) and maps active findings to
+rules that can be fixed in a repository. Reports distinguish:
+
+- **High-confidence website repos:** repository name/description identifies a website or
+  marketing site.
+- **Candidate repos:** deploy/site configuration exists, but a human must confirm the
+  repository controls the observed production surface.
+
+TLS/DNS findings are excluded from PR counts: they are normally fixed in infrastructure
+or at the edge, not in a public repository. A repository match also does not guarantee the
+maintainers accept the change; review `CONTRIBUTING.md`, the license, and the program's
+rules first.
 
 Reports are TLP:CLEAR Markdown with a JSON sidecar. Each report states the exact method,
 the observed evidence, remediation, a read-only reproduction command, the published

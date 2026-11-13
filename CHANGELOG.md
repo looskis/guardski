@@ -20,6 +20,11 @@ All notable changes to Guardski are documented here. The format follows
   secret-pattern matches. Private/loopback/link-local destinations are rejected, redirects
   are capped, response size is bounded, and parked/unreachable/inactive companies are
   excluded from outreach reports by default.
+- `guardski exposure github` discovers public GitHub owners/repos from probed homepages,
+  verifies them with the GitHub API, attributes ownership (repo homepage, owner website or
+  email, normalized name), and maps active findings to repository-fixable rules. It
+  distinguishes high-confidence website repos from candidate repos and never counts
+  archived, disabled, private, or forked repositories.
 
 ### Fixed
 

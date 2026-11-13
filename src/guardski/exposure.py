@@ -17,10 +17,13 @@ import csv
 import hashlib
 import ipaddress
 import json
+import os
 import re
+import shutil
 import socket
 import sqlite3
 import ssl
+import subprocess
 import threading
 import time
 import urllib.error
@@ -89,6 +92,144 @@ _PARKED = re.compile(
     r"parked (?:free|domain)|sedo\.com|afternic|hugedomains|parkingcrew|bodis\.com|"
     r"domain parking)",
     re.IGNORECASE,
+)
+_GITHUB_SKIP_OWNERS = frozenset(
+    {
+        "about",
+        "actions",
+        "apps",
+        "blog",
+        "careers",
+        "code-security",
+        "collections",
+        "contact",
+        "customer-stories",
+        "education",
+        "enterprise",
+        "events",
+        "explore",
+        "features",
+        "github",
+        "join",
+        "login",
+        "marketplace",
+        "nonprofit",
+        "open-source",
+        "orgs",
+        "partners",
+        "pricing",
+        "readme",
+        "resources",
+        "security",
+        "settings",
+        "site",
+        "solutions",
+        "sponsors",
+        "team",
+        "topics",
+        "training",
+        "trending",
+        "users",
+    }
+)
+_GITHUB_SKIP_SEGMENTS = frozenset(
+    {
+        "actions",
+        "blob",
+        "commits",
+        "issues",
+        "network",
+        "packages",
+        "projects",
+        "pull",
+        "pulls",
+        "releases",
+        "security",
+        "stargazers",
+        "tree",
+        "watchers",
+    }
+)
+_GITHUB_IGNORE_OWNERS = frozenset(
+    {
+        "amazon",
+        "apple",
+        "aws",
+        "facebook",
+        "google",
+        "googleapis",
+        "microsoft",
+        "netflix",
+        "vercel",
+    }
+)
+_SURFACE_MARKERS = (
+    "netlify.toml",
+    "vercel.json",
+    "_headers",
+    "staticwebapp.config.json",
+    "nginx.conf",
+    "caddyfile",
+    "next.config.",
+    "nuxt.config.",
+    "astro.config.",
+    "gatsby-config.",
+    "middleware.",
+    ".well-known/",
+    "public/",
+    "static/",
+    "index.html",
+)
+_INFRA_MARKERS = (
+    "dockerfile",
+    "serverless.yml",
+    "terraform",
+    ".tf",
+    "kubernetes",
+    "helm/",
+    "cloudformation",
+    "docusaurus.config.",
+)
+_WEBSITE_WORDS = re.compile(
+    r"website|homepage|home page|landing page|marketing site|company site",
+    re.IGNORECASE,
+)
+_SITE_REPO_NAMES = frozenset(
+    {"site", "website", "www", "web", "homepage", "marketing", "frontend", "landing"}
+)
+_STRONG_SITE_MARKERS = frozenset(
+    {
+        "netlify.toml",
+        "vercel.json",
+        "_headers",
+        "staticwebapp.config.json",
+        "next.config.",
+        "nuxt.config.",
+        "astro.config.",
+        "gatsby-config.",
+        "middleware.",
+        ".well-known/",
+        "nginx.conf",
+        "caddyfile",
+    }
+)
+_FIXABLE_IN_REPO = frozenset(
+    {
+        "security_txt_missing",
+        "security_txt_no_contact",
+        "security_txt_expired",
+        "hsts_missing",
+        "csp_missing",
+        "xcto_missing",
+        "referrer_policy_missing",
+        "https_not_enforced",
+        "mixed_content",
+        "cookie_missing_secure",
+        "cookie_missing_httponly",
+        "cookie_missing_samesite",
+        "server_version_disclosure",
+        "x_powered_by_disclosure",
+    }
 )
 
 
@@ -600,6 +741,558 @@ def _absolute(base: str, value: str) -> str:
         return urllib.parse.urljoin(base, value)
     except ValueError:
         return value
+
+
+# ---------------------------------------------------------------------------
+# Public GitHub repository discovery (for PR-able remediation)
+# ---------------------------------------------------------------------------
+
+
+def github_targets(page: Page, parser: _LinkParser | None = None) -> list[dict]:
+    """Extract plausible company-owned GitHub owners/repos from a public page."""
+    if parser is None:
+        parser = _LinkParser()
+        try:
+            parser.feed(page.body)
+        except Exception:  # noqa: BLE001 - malformed HTML must not abort discovery
+            pass
+    results: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for href, _text in parser.links:
+        absolute = _absolute(page.final_url, href)
+        parts = urllib.parse.urlsplit(absolute)
+        if (parts.hostname or "").lower() not in ("github.com", "www.github.com"):
+            continue
+        segments = [segment for segment in parts.path.split("/") if segment]
+        if not segments:
+            continue
+        owner = segments[0]
+        if owner.lower() in _GITHUB_SKIP_OWNERS or owner.lower() in _GITHUB_IGNORE_OWNERS:
+            continue
+        repo = segments[1] if len(segments) > 1 else ""
+        if repo.lower() in _GITHUB_SKIP_SEGMENTS:
+            continue
+        if repo.endswith(".git"):
+            repo = repo[:-4]
+        key = (owner.lower(), repo.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        url = f"https://github.com/{owner}" + (f"/{repo}" if repo else "")
+        results.append({"owner": owner, "repo": repo, "url": url})
+    return results
+
+
+def _surface_reasons(paths: list[str], repo_name: str = "", description: str = "") -> list[str]:
+    """Return website-surface markers only for repos that plausibly serve a site.
+
+    A product/SDK repo that happens to contain a Dockerfile or Kubernetes chart is
+    not a place where a production marketing-site header can be fixed.
+    """
+    lowered = [path.lower() for path in paths]
+    name = repo_name.lower()
+    description_text = description.lower()
+    docs_repo = "docs" in name or "documentation" in description_text
+    site_name = name in _SITE_REPO_NAMES and not docs_repo
+    site_desc = bool(_WEBSITE_WORDS.search(description)) and not docs_repo
+    strong = [
+        m for m in _SURFACE_MARKERS if m in _STRONG_SITE_MARKERS and any(m in p for p in lowered)
+    ]
+    weak = [
+        m
+        for m in _SURFACE_MARKERS
+        if m not in _STRONG_SITE_MARKERS and any(m in p for p in lowered)
+    ]
+    reasons: list[str] = []
+    # Deploy configs are strong evidence even when the repo name is generic.
+    if strong and (
+        site_name
+        or site_desc
+        or any(m in ("netlify.toml", "vercel.json", "_headers") for m in strong)
+    ):
+        reasons = strong + weak
+    elif (site_name or site_desc) and weak:
+        reasons = weak
+    if site_name:
+        reasons.append(f"repo-name:{name}")
+    elif site_desc:
+        reasons.append("repo-description")
+    return sorted(set(reasons))[:8]
+
+
+def _gh_api(path: str) -> object:
+    gh = shutil.which("gh")
+    if gh:
+        try:
+            result = subprocess.run(
+                [gh, "api", path], capture_output=True, text=True, timeout=45, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ExposureError(f"gh api failed: {exc}") from exc
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            raise ExposureError(detail[-1][:300] if detail else "gh api failed")
+        return json.loads(result.stdout or "null")
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": USER_AGENT,
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(f"https://api.github.com/{path.lstrip('/')}", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read(8_000_000))
+    except urllib.error.HTTPError as exc:
+        raise ExposureError(f"GitHub API {exc.code} for {path}") from exc
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        raise ExposureError(f"GitHub API error: {exc}") from exc
+
+
+def _list_owner_repos(owner: str) -> list[dict]:
+    for path in (
+        f"users/{owner}/repos?per_page=100&sort=pushed",
+        f"orgs/{owner}/repos?per_page=100&sort=pushed",
+    ):
+        try:
+            data = _gh_api(path)
+        except ExposureError:
+            continue
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+    return []
+
+
+def _normalize_name(value: object) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def _host_matches(url: str, domain: str) -> bool:
+    if not url or not domain:
+        return False
+    value = url.strip()
+    if "@" in value and "://" not in value and "/" not in value:
+        value = value.split("@")[-1]
+    if "//" not in value:
+        value = "https://" + value
+    host = (urllib.parse.urlsplit(value).hostname or "").lower()
+    target = domain.lower().strip()
+    if target.startswith("www."):
+        target = target[4:]
+    if host.startswith("www."):
+        host = host[4:]
+    return bool(host) and (host == target or host.endswith("." + target))
+
+
+def _owner_info(owner: str, api=_gh_api) -> dict:
+    for path in (f"users/{owner}", f"orgs/{owner}"):
+        try:
+            data = api(path)
+        except ExposureError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def _ownership_signal(company: Company, owner: str, data: dict, info: dict) -> str:
+    if _host_matches(str(data.get("homepage") or ""), company.domain):
+        return "repo-homepage"
+    if _host_matches(str(info.get("blog") or ""), company.domain):
+        return "owner-website"
+    email = str(info.get("email") or "")
+    if email and _host_matches(email, company.domain):
+        return "owner-email"
+    if _normalize_name(owner) in {
+        _normalize_name(company.slug),
+        _normalize_name(company.name),
+        _normalize_name(company.domain.split(".")[0] if company.domain else ""),
+    }:
+        return "owner-name"
+    if _normalize_name(info.get("name")) in {
+        _normalize_name(company.name),
+        _normalize_name(company.slug),
+    }:
+        return "org-name"
+    return ""
+
+
+def _repo_score(company: Company, repo: dict) -> int:
+    name = str(repo.get("name", "")).lower()
+    label = company.domain.split(".")[0].lower() if company.domain else ""
+    score = 0
+    if name and name in {company.slug.lower(), label}:
+        score += 5
+    if name in {"site", "website", "www", "web", "homepage", "marketing", "frontend", "docs"}:
+        score += 4
+    if company.slug and company.slug.lower() in name:
+        score += 2
+    if repo.get("archived"):
+        score -= 10
+    if repo.get("fork"):
+        score -= 5
+    if repo.get("private"):
+        score -= 20
+    return score
+
+
+def verify_github_target(row, company: Company, api=_gh_api) -> dict:
+    """Resolve one discovered owner/repo into PR-relevant metadata."""
+    now = time.time()
+    owner = row["owner"]
+    repo = row["repo"]
+    update = {
+        "slug": row["slug"],
+        "owner": owner,
+        "original_repo": repo,
+        "repo": repo,
+        "verified_at": now,
+        "can_pr": 0,
+        "surface": 0,
+        "owned": 0,
+        "ownership": "",
+        "reason": "",
+    }
+    try:
+        if repo:
+            data = api(f"repos/{owner}/{repo}")
+        else:
+            repos = _list_owner_repos(owner)
+            if not repos:
+                update["reason"] = "owner_only"
+                return update
+            ranked = sorted(repos, key=lambda item: _repo_score(company, item), reverse=True)
+            if not ranked or _repo_score(company, ranked[0]) <= 0:
+                update["reason"] = "owner_only"
+                return update
+            data = ranked[0]
+            repo = str(data.get("name", ""))
+            update["repo"] = repo
+            update["url"] = f"https://github.com/{owner}/{repo}"
+        if not isinstance(data, dict):
+            update["reason"] = "unexpected_response"
+            return update
+        branch = str(data.get("default_branch") or "main")
+        info = _owner_info(owner, api=api)
+        signal = _ownership_signal(company, owner, data, info)
+        paths: list[str] = []
+        try:
+            tree = api(f"repos/{owner}/{repo}/git/trees/{branch}?recursive=1")
+            if isinstance(tree, dict):
+                paths = [str(item.get("path", "")) for item in tree.get("tree", [])]
+        except ExposureError:
+            paths = []
+        reasons = _surface_reasons(paths, repo, str(data.get("description") or ""))
+        update.update(
+            {
+                "repo": repo,
+                "private": int(bool(data.get("private"))),
+                "archived": int(bool(data.get("archived"))),
+                "fork": int(bool(data.get("fork"))),
+                "disabled": int(bool(data.get("disabled"))),
+                "default_branch": branch,
+                "description": str(data.get("description") or "")[:500],
+                "stars": int(data.get("stargazers_count") or 0),
+                "surface": int(bool(reasons)),
+                "surface_reason": ", ".join(reasons),
+                "owned": int(bool(signal)),
+                "ownership": signal,
+                "can_pr": int(
+                    not data.get("private")
+                    and not data.get("archived")
+                    and not data.get("disabled")
+                    and not data.get("fork")
+                ),
+                "reason": "verified",
+            }
+        )
+    except ExposureError as exc:
+        update["reason"] = str(exc)[:300]
+    return update
+
+
+def discover_github(
+    store: ExposureStore,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    slug: str | None = None,
+    status: str | None = None,
+    refresh: bool = False,
+    concurrency: int = 8,
+    rate_limit: float = 10.0,
+    timeout: float = 10.0,
+) -> dict:
+    """Fetch homepages that have not been scanned for GitHub links yet."""
+    rows = store.github_scan_candidates(refresh=refresh)
+    if slug:
+        rows = [row for row in rows if row["slug"] == slug]
+    if status:
+        rows = [row for row in rows if (row["status"] or "").lower() == status.lower()]
+    rows = rows[offset:]
+    if limit is not None:
+        rows = rows[:limit]
+    client = HttpClient(timeout=timeout, rate_limit=rate_limit)
+    counts = {"requested": len(rows), "scanned": 0, "with_github": 0, "links": 0, "errors": 0}
+    if not rows:
+        return counts
+
+    def scan(row):
+        homepage = row["homepage"] or row["final_url"]
+        page = client.get(homepage)
+        return row["slug"], page, github_targets(page)
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures = {pool.submit(scan, row): row for row in rows}
+        for future in as_completed(futures):
+            try:
+                slug_value, page, targets = future.result()
+            except Exception:  # noqa: BLE001 - one bad homepage must not abort discovery
+                row = futures[future]
+                store.record_github_scan(row["slug"], page_status=0, error="discovery exception")
+                counts["scanned"] += 1
+                counts["errors"] += 1
+                continue
+            store.record_github_scan(
+                slug_value,
+                page_status=page.status,
+                error=page.error,
+            )
+            counts["scanned"] += 1
+            if page.error:
+                counts["errors"] += 1
+            if targets:
+                counts["with_github"] += 1
+                counts["links"] += len(targets)
+            for target in targets:
+                store.record_github_target(
+                    slug_value,
+                    target["owner"],
+                    target["repo"],
+                    target["url"],
+                    page.final_url or "",
+                )
+    return counts
+
+
+def verify_github(
+    store: ExposureStore,
+    *,
+    limit: int | None = None,
+    concurrency: int = 4,
+    refresh: bool = False,
+) -> dict:
+    rows = store.github_rows(unverified=not refresh)
+    if limit is not None:
+        rows = rows[:limit]
+    counts = {
+        "requested": len(rows),
+        "verified": 0,
+        "can_pr": 0,
+        "surface": 0,
+        "owned": 0,
+        "errors": 0,
+    }
+    if not rows:
+        return counts
+
+    def work(row):
+        company = Company(
+            slug=row["slug"],
+            name=row["company_name"] or row["slug"],
+            domain=row["domain"] or "",
+            homepage=row["homepage"] or "",
+        )
+        return verify_github_target(row, company)
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures = [pool.submit(work, row) for row in rows]
+        for future in as_completed(futures):
+            update = future.result()
+            store.update_github(update)
+            counts["verified"] += 1
+            if update.get("can_pr"):
+                counts["can_pr"] += 1
+            if update.get("surface"):
+                counts["surface"] += 1
+            if update.get("owned"):
+                counts["owned"] += 1
+            if update.get("reason") not in ("verified", "owner_only"):
+                counts["errors"] += 1
+    return counts
+
+
+def github_summary(store: ExposureStore) -> dict:
+    companies_scanned = store.db.execute("SELECT COUNT(*) AS n FROM github_scanned").fetchone()["n"]
+    with_github = store.db.execute(
+        "SELECT COUNT(DISTINCT slug) AS n FROM github_targets"
+    ).fetchone()["n"]
+    targets = store.db.execute("SELECT COUNT(*) AS n FROM github_targets").fetchone()["n"]
+    verified = store.db.execute(
+        "SELECT COUNT(*) AS n FROM github_targets WHERE verified_at IS NOT NULL"
+    ).fetchone()["n"]
+    can_pr = store.db.execute(
+        "SELECT COUNT(DISTINCT slug) AS n FROM github_targets WHERE can_pr=1 AND owned=1"
+    ).fetchone()["n"]
+    owned = store.db.execute("SELECT COUNT(*) AS n FROM github_targets WHERE owned=1").fetchone()[
+        "n"
+    ]
+    surface = store.db.execute(
+        """SELECT COUNT(DISTINCT slug) AS n FROM github_targets
+        WHERE can_pr=1 AND surface=1 AND owned=1"""
+    ).fetchone()["n"]
+    actionable = _actionable_github(store)
+    return {
+        "companies_scanned": companies_scanned,
+        "companies_with_github": with_github,
+        "targets": targets,
+        "targets_verified": verified,
+        "targets_owned": owned,
+        "companies_can_pr": can_pr,
+        "companies_surface_repo": surface,
+        "companies_actionable": len(actionable),
+        "companies_high_confidence": sum(1 for item in actionable if item["confidence"] == "high"),
+        "actionable": actionable,
+    }
+
+
+def _actionable_github(store: ExposureStore) -> list[dict]:
+    marks = ",".join("?" for _ in _FIXABLE_IN_REPO)
+    rows = store.db.execute(
+        f"""SELECT g.slug, c.name, c.domain, g.owner, g.repo, g.url, g.surface_reason,
+        (SELECT COUNT(*) FROM findings f WHERE f.slug=g.slug AND f.active=1
+         AND f.rule IN ({marks})) AS fixable
+        FROM github_targets g JOIN companies c ON c.slug=g.slug
+        WHERE g.can_pr=1 AND g.surface=1 AND g.owned=1
+        ORDER BY fixable DESC, c.name""",
+        sorted(_FIXABLE_IN_REPO),
+    ).fetchall()
+    actionable = []
+    for row in rows:
+        if row["fixable"] <= 0:
+            continue
+        item = dict(row)
+        item["url"] = f"https://github.com/{row['owner']}/{row['repo']}"
+        item["confidence"] = (
+            "high"
+            if "repo-name:" in (row["surface_reason"] or "")
+            or "repo-description" in (row["surface_reason"] or "")
+            else "candidate"
+        )
+        actionable.append(item)
+    return actionable
+
+
+def write_github_report(store: ExposureStore, output: Path) -> dict:
+    output.mkdir(parents=True, exist_ok=True)
+    summary = github_summary(store)
+    actionable = summary["actionable"]
+    rows = store.db.execute(
+        """SELECT g.slug, c.name, c.domain, g.owner, g.repo, g.url, g.can_pr, g.surface,
+        g.owned, g.ownership, g.reason, g.surface_reason
+        FROM github_targets g JOIN companies c ON c.slug=g.slug
+        ORDER BY c.name, g.owner, g.repo"""
+    ).fetchall()
+    csv_path = output / "github_repos.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "slug",
+                "company",
+                "domain",
+                "owner",
+                "repo",
+                "url",
+                "can_pr",
+                "surface",
+                "owned",
+                "ownership",
+                "reason",
+            ]
+        )
+        for row in rows:
+            writer.writerow(
+                [
+                    row["slug"],
+                    row["name"],
+                    row["domain"],
+                    row["owner"],
+                    row["repo"],
+                    row["url"],
+                    row["can_pr"],
+                    row["surface"],
+                    row["owned"],
+                    row["ownership"],
+                    row["reason"] or row["surface_reason"],
+                ]
+            )
+    lines = [
+        "# PR-able remediation candidates",
+        "",
+        f"Generated: {_fmt_ts(time.time())}",
+        "",
+        "| Metric | Value |",
+        "| --- | --- |",
+        f"| Companies scanned for GitHub links | {summary['companies_scanned']} |",
+        f"| Companies with a GitHub link | {summary['companies_with_github']} |",
+        f"| Owner/repo targets | {summary['targets']} |",
+        f"| Targets verified | {summary['targets_verified']} |",
+        f"| Targets attributed to the company | {summary['targets_owned']} |",
+        f"| Companies with an owned, public, non-archived repo | {summary['companies_can_pr']} |",
+        f"| Companies with an owned surface repo (site/infra config) | "
+        f"{summary['companies_surface_repo']} |",
+        f"| Companies with an owned surface repo AND a fixable finding | "
+        f"{summary['companies_actionable']} |",
+        f"| …of which high-confidence website repos | {summary['companies_high_confidence']} |",
+        "",
+        "A PR is only actionable when the company links a public, non-archived repository that",
+        "plausibly controls the observed surface (for example `netlify.toml`, `vercel.json`,",
+        "`next.config.*`, `_headers`, `public/`, or IaC). TLS/DNS findings are not repo-fixable",
+        "unless the repo contains certificate or infrastructure configuration.",
+        "",
+        "## High-confidence website repos",
+        "",
+    ]
+    high = [item for item in actionable if item["confidence"] == "high"]
+    candidates = [item for item in actionable if item["confidence"] != "high"]
+    if high:
+        lines += [
+            "| Company | Repo | Fixable findings | Surface signals |",
+            "| --- | --- | --- | --- |",
+        ]
+        for row in high:
+            lines.append(
+                f"| {row['name']} (`{row['slug']}`) | "
+                f"[{row['owner']}/{row['repo']}]({row['url']}) | "
+                f"{row['fixable']} | {row['surface_reason']} |"
+            )
+    else:
+        lines.append("None.")
+    lines += ["", "## Candidate repos (review whether they control the live surface)", ""]
+    if candidates:
+        lines += [
+            "| Company | Repo | Fixable findings | Surface signals |",
+            "| --- | --- | --- | --- |",
+        ]
+        for row in candidates:
+            lines.append(
+                f"| {row['name']} (`{row['slug']}`) | "
+                f"[{row['owner']}/{row['repo']}]({row['url']}) | "
+                f"{row['fixable']} | {row['surface_reason']} |"
+            )
+    else:
+        lines.append("None.")
+    lines.append("")
+    path = output / "github.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return {
+        "summary": {k: v for k, v in summary.items() if k != "actionable"},
+        "path": str(path),
+        "csv": str(csv_path),
+        "actionable": actionable,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1185,6 +1878,35 @@ CREATE TABLE IF NOT EXISTS authorizations (
     expires_at REAL NOT NULL,
     notes TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS github_targets (
+    slug TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    repo TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    discovered_at REAL NOT NULL,
+    verified_at REAL,
+    private INTEGER,
+    archived INTEGER,
+    fork INTEGER,
+    disabled INTEGER,
+    default_branch TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    stars INTEGER NOT NULL DEFAULT 0,
+    surface INTEGER NOT NULL DEFAULT 0,
+    surface_reason TEXT NOT NULL DEFAULT '',
+    owned INTEGER NOT NULL DEFAULT 0,
+    ownership TEXT NOT NULL DEFAULT '',
+    can_pr INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (slug, owner, repo)
+);
+CREATE TABLE IF NOT EXISTS github_scanned (
+    slug TEXT PRIMARY KEY,
+    scanned_at REAL NOT NULL,
+    http_status INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -1198,6 +1920,15 @@ class ExposureStore:
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(probes)")}
         if "disposition" not in columns:
             self.db.execute("ALTER TABLE probes ADD COLUMN disposition TEXT NOT NULL DEFAULT ''")
+        github_columns = {row[1] for row in self.db.execute("PRAGMA table_info(github_targets)")}
+        if "owned" not in github_columns:
+            self.db.execute(
+                "ALTER TABLE github_targets ADD COLUMN owned INTEGER NOT NULL DEFAULT 0"
+            )
+        if "ownership" not in github_columns:
+            self.db.execute(
+                "ALTER TABLE github_targets ADD COLUMN ownership TEXT NOT NULL DEFAULT ''"
+            )
         self.db.commit()
 
     def close(self) -> None:
@@ -1388,6 +2119,91 @@ class ExposureStore:
             WHERE a.expires_at > ? ORDER BY a.slug""",
             (now,),
         ).fetchall()
+
+    def record_github_scan(self, slug: str, *, page_status: int, error: str = "") -> None:
+        self.db.execute(
+            """INSERT INTO github_scanned (slug,scanned_at,http_status,error) VALUES (?,?,?,?)
+            ON CONFLICT(slug) DO UPDATE SET scanned_at=excluded.scanned_at,
+              http_status=excluded.http_status, error=excluded.error""",
+            (slug, time.time(), page_status, error[:500]),
+        )
+        self.db.commit()
+
+    def record_github_target(
+        self, slug: str, owner: str, repo: str, url: str, source_url: str
+    ) -> None:
+        self.db.execute(
+            """INSERT INTO github_targets (slug,owner,repo,url,source_url,discovered_at)
+            VALUES (?,?,?,?,?,?)
+            ON CONFLICT(slug,owner,repo) DO UPDATE SET url=excluded.url,
+              source_url=excluded.source_url""",
+            (slug, owner, repo, url, source_url, time.time()),
+        )
+
+    def github_scan_candidates(self, refresh: bool = False) -> list[sqlite3.Row]:
+        return self.db.execute(
+            """SELECT c.*, p.final_url, p.http_status FROM companies c
+            JOIN probes p ON p.id=(
+                SELECT id FROM probes WHERE slug=c.slug ORDER BY probed_at DESC, id DESC LIMIT 1
+            )
+            WHERE p.http_status BETWEEN 200 AND 399
+              AND p.disposition IN ('live','unreachable')
+              AND (? OR c.slug NOT IN (SELECT slug FROM github_scanned))
+            ORDER BY c.slug""",
+            (1 if refresh else 0,),
+        ).fetchall()
+
+    def github_rows(self, unverified: bool = False) -> list[sqlite3.Row]:
+        return self.db.execute(
+            """SELECT g.*, c.name AS company_name, c.domain, c.homepage
+            FROM github_targets g JOIN companies c ON c.slug=g.slug
+            WHERE (? OR g.verified_at IS NULL)
+            ORDER BY g.slug, g.owner, g.repo""",
+            (0 if unverified else 1,),
+        ).fetchall()
+
+    def update_github(self, update: dict) -> None:
+        original_repo = update.get("original_repo", update.get("repo", ""))
+        allowed = {
+            "repo",
+            "url",
+            "verified_at",
+            "private",
+            "archived",
+            "fork",
+            "disabled",
+            "default_branch",
+            "description",
+            "stars",
+            "surface",
+            "surface_reason",
+            "owned",
+            "ownership",
+            "can_pr",
+            "reason",
+        }
+        fields = [key for key in update if key in allowed]
+        if not fields:
+            return
+        assignments = ", ".join(f"{field}=?" for field in fields)
+        try:
+            self.db.execute(
+                f"UPDATE github_targets SET {assignments} WHERE slug=? AND owner=? AND repo=?",
+                [
+                    *(update[field] for field in fields),
+                    update["slug"],
+                    update["owner"],
+                    original_repo,
+                ],
+            )
+        except sqlite3.IntegrityError:
+            # An owner-only row can resolve to a repo that was already discovered
+            # directly from a link; keep the direct row and drop the duplicate.
+            self.db.execute(
+                "DELETE FROM github_targets WHERE slug=? AND owner=? AND repo=?",
+                (update["slug"], update["owner"], original_repo),
+            )
+        self.db.commit()
 
     def summary(self) -> dict:
         counts = {

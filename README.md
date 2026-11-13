@@ -62,8 +62,10 @@ tree; it does not scan every historical Git commit. No scanner detects everythin
 companies, making only public read-only requests, discovering each company's
 `security.txt`/VDP/bounty channel, and rendering disclosure-ready reports. It never
 submits payloads, enumerates paths, or validates a secret, and a discovered VDP is
-**not** treated as authorization. See [external surface triage](docs/exposure.md) for the
-authorization states, commands, severity rules, and limitations.
+**not** treated as authorization. `guardski exposure github` can also attribute public
+repositories to companies and identify findings that are fixable via a pull request
+instead of email. See [external surface triage](docs/exposure.md) for the authorization
+states, commands, severity rules, PR-ability caveats, and limitations.
 
 ## Quick start
 

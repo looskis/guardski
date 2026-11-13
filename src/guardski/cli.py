@@ -107,6 +107,22 @@ def parser() -> argparse.ArgumentParser:
     )
     exp_authorized = exp.add_parser("authorized", help="List active authorizations")
     exp_authorized.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_github = exp.add_parser(
+        "github", help="Discover public GitHub repos for PR-able remediation"
+    )
+    exp_github.add_argument("--db", type=Path, default=exposure_mod.DEFAULT_DB)
+    exp_github.add_argument("--slug")
+    exp_github.add_argument("--status")
+    exp_github.add_argument("--limit", type=int)
+    exp_github.add_argument("--offset", type=int, default=0)
+    exp_github.add_argument("--refresh", action="store_true")
+    exp_github.add_argument("--only-verify", action="store_true")
+    exp_github.add_argument("--skip-verify", action="store_true")
+    exp_github.add_argument("--concurrency", type=int, default=8)
+    exp_github.add_argument("--verify-concurrency", type=int, default=4)
+    exp_github.add_argument("--rate-limit", type=float, default=10.0)
+    exp_github.add_argument("--timeout", type=float, default=10.0)
+    exp_github.add_argument("--output", type=Path, default=Path("runs/reports/github"))
     exp_roe = exp.add_parser(
         "roe-draft", help="Emit unsigned RoE/config drafts for authorized and VDP-listed targets"
     )
@@ -376,6 +392,42 @@ def _run_exposure(args: argparse.Namespace) -> int:
             )
         elif action == "authorized":
             emit([dict(row) for row in store.authorized()])
+        elif action == "github":
+            discovered = (
+                {}
+                if args.only_verify
+                else exposure_mod.discover_github(
+                    store,
+                    limit=args.limit,
+                    offset=args.offset,
+                    slug=args.slug,
+                    status=args.status,
+                    refresh=args.refresh,
+                    concurrency=args.concurrency,
+                    rate_limit=args.rate_limit,
+                    timeout=args.timeout,
+                )
+            )
+            verified = (
+                {}
+                if args.skip_verify
+                else exposure_mod.verify_github(
+                    store,
+                    concurrency=args.verify_concurrency,
+                    refresh=args.refresh,
+                )
+            )
+            report = exposure_mod.write_github_report(store, args.output)
+            emit(
+                {
+                    "discover": discovered,
+                    "verify": verified,
+                    "summary": report["summary"],
+                    "report": report["path"],
+                    "csv": report["csv"],
+                    "actionable": report["actionable"],
+                }
+            )
         elif action == "roe-draft":
             emit(exposure_mod.roe_draft(store, args.output))
         else:  # pragma: no cover - argparse enforces the choices

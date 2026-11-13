@@ -228,6 +228,91 @@ def test_long_standalone_slack_token_is_reported():
     assert token not in matches[0].evidence
 
 
+def test_github_target_discovery_filters_navigation_and_mega_orgs():
+    page = _page(
+        body=(
+            '<a href="https://github.com/acme/site">site</a>'
+            '<a href="https://github.com/acme/website/tree/main">website</a>'
+            '<a href="https://github.com/acme">acme</a>'
+            '<a href="https://github.com/acme/site/blob/main/README.md">readme</a>'
+            '<a href="https://github.com/login">login</a>'
+            '<a href="https://github.com/google/guava">guava</a>'
+            '<a href="https://github.com/features/actions">features</a>'
+        )
+    )
+    targets = exposure.github_targets(page)
+    assert {(item["owner"], item["repo"]) for item in targets} == {
+        ("acme", "site"),
+        ("acme", "website"),
+        ("acme", ""),
+    }
+
+
+def test_surface_reasons_require_site_or_infra_markers():
+    assert "netlify.toml" in exposure._surface_reasons(
+        ["public/index.html", "netlify.toml", "src/app.ts"]
+    )
+    assert exposure._surface_reasons(["src/app.py", "tests/test_app.py"]) == []
+    assert "repo-name:website" in exposure._surface_reasons([], "website")
+
+
+def test_github_verification_and_actionable_summary(tmp_path):
+    store = ExposureStore(tmp_path / "exposure.db")
+    company = Company(
+        slug="example",
+        name="Example",
+        domain="example.com",
+        homepage="https://example.com/",
+        status="Active",
+    )
+    store.upsert_company(company)
+    # One repo-fixable finding (HSTS) and one not repo-fixable (TLS).
+    store.record(
+        analyze(
+            company,
+            _page(),
+            SecurityTxt(status=404),
+            _tls(days_remaining=-1.0),
+        )
+    )
+    store.record_github_target("example", "acme", "site", "https://github.com/acme/site", "")
+    row = {
+        "slug": "example",
+        "owner": "acme",
+        "repo": "site",
+    }
+
+    def fake_api(path):
+        if path == "repos/acme/site":
+            return {
+                "default_branch": "main",
+                "private": False,
+                "archived": False,
+                "fork": False,
+                "disabled": False,
+                "description": "Website",
+                "homepage": "https://example.com",
+                "stargazers_count": 10,
+            }
+        if path.startswith("repos/acme/site/git/trees/"):
+            return {"tree": [{"path": "netlify.toml"}, {"path": "public/index.html"}]}
+        raise exposure.ExposureError("not found")
+
+    update = exposure.verify_github_target(row, company, api=fake_api)
+    assert update["can_pr"] == 1
+    assert update["surface"] == 1
+    assert update["owned"] == 1
+    assert update["ownership"] == "repo-homepage"
+    assert "netlify.toml" in update["surface_reason"]
+    store.update_github(update)
+    summary = exposure.github_summary(store)
+    assert summary["companies_can_pr"] == 1
+    assert summary["companies_surface_repo"] == 1
+    assert summary["companies_actionable"] == 1
+    assert summary["actionable"][0]["fixable"] >= 1
+    store.close()
+
+
 def test_plain_http_is_a_material_finding():
     page = _page(final_url="http://example.com/")
     probe = analyze(
