@@ -171,6 +171,7 @@ SCHEMAS = {
         "properties": {
             "url": {"type": "string"},
             "wait_until": {"enum": ["load", "domcontentloaded", "networkidle"]},
+            "capture_network": {"type": "boolean"},
         },
         "additionalProperties": False,
     },
@@ -180,7 +181,38 @@ SCHEMAS = {
         "properties": {"url": {"type": "string"}},
         "additionalProperties": False,
     },
+    "browser.dom_sinks": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {"url": {"type": "string"}},
+        "additionalProperties": False,
+    },
+    "browser.form_inventory": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {"url": {"type": "string"}},
+        "additionalProperties": False,
+    },
+    "browser.crawl": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+            "url": {"type": "string"},
+            "max_pages": {"type": "integer"},
+            "max_depth": {"type": "integer"},
+            "same_origin": {"type": "boolean"},
+            "capture_network": {"type": "boolean"},
+            "exclude": {"type": "array", "items": {"type": "string"}},
+        },
+        "additionalProperties": False,
+    },
     "browser.xss_canary": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {"url": {"type": "string"}, "param": {"type": "string"}},
+        "additionalProperties": False,
+    },
+    "browser.xss_dom": {
         "type": "object",
         "required": ["url"],
         "properties": {"url": {"type": "string"}, "param": {"type": "string"}},
@@ -216,7 +248,11 @@ for _action in PROVE_SPECS:
 BROWSER_SPECS = (
     _spec("browser.navigate", "A", OBJECT, True, True),
     _spec("browser.authenticated", "A", OBJECT, True, True),
+    _spec("browser.dom_sinks", "A", OBJECT, True, True),
+    _spec("browser.form_inventory", "A", OBJECT, True, True),
+    _spec("browser.crawl", "A", OBJECT, True, True),
     _spec("browser.xss_canary", "B", OBJECT, True, True),
+    _spec("browser.xss_dom", "B", OBJECT, True, True),
 )
 
 for _action in BROWSER_SPECS:

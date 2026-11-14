@@ -32,9 +32,13 @@ Nothing is downloaded at runtime by Guardski. Install the browser before disconn
 
 | Action | Tier | Parameters | Effect |
 | --- | --- | --- | --- |
-| `browser.navigate` | A | `url`, `wait_until` | Loads the page in Chromium, records status/final URL/title/DOM hash/console. No interaction, no body retained. |
+| `browser.navigate` | A | `url`, `wait_until`, `capture_network` | Loads the page in Chromium, records status/final URL/title/DOM hash/console, and optionally a redacted request summary. No interaction, no body retained. |
 | `browser.authenticated` | A | `url` + credential ID | Replays the operator's registered session and records whether the page is authenticated. |
+| `browser.dom_sinks` | A | `url` | Inventories dangerous DOM sinks (`innerHTML`, `eval`, `document.write`, `location`, `postMessage`, …) and script sources by name/count only — never code. |
+| `browser.form_inventory` | A | `url` | Lists forms, actions, methods, and field names/types without submitting anything. |
+| `browser.crawl` | A | `url`, `max_pages`, `max_depth`, `same_origin`, `exclude`, `capture_network` | Bounded GET-only crawl; each page is a separate `browser_render` fact. Max 50 pages / depth 3; every link is re-checked against scope and `exclude`. |
 | `browser.xss_canary` | B | `url`, `param` | Injects a unique `GUARDSKI-XSS-<token>` title marker into one GET parameter and records reflection/execution. No data exfiltration, no server mutation. |
+| `browser.xss_dom` | B | `url`, `param` | Tries the same title-only canary through the query string and the URL fragment, reporting reflection/execution for each. |
 
 `browser.xss_canary` is Tier B: it needs an approved plan, a matching dry-run digest, and
 the normal `approve-dry-run` gate. It is not a catalog action a model can fire directly.
@@ -85,6 +89,10 @@ The saved file is accepted by `session check`, `session headers`, and `session d
 - No file downloads, clipboard access, or uploads.
 - No mutation beyond the target's own handling of a GET request. XSS proof is a title
   change, not a payload that calls home or touches data.
+- No arbitrary JavaScript supplied by a model. Guardski runs only the fixed extraction
+  scripts in this module; a plan cannot inject code.
+- A crawl can still trigger GET side effects the target implements (for example a logout
+  link). Use `exclude` and keep `max_pages`/`max_depth` small.
 - No browser-based vulnerability classes beyond the explicit catalog entries. "Arbitrary
   exploit scripts" are not a feature; new checks are code-reviewed catalog actions.
 

@@ -25,7 +25,11 @@ HOST_SCOPED_ACTIONS = frozenset(
         "chain.sequence",
         "browser.navigate",
         "browser.authenticated",
+        "browser.dom_sinks",
+        "browser.form_inventory",
+        "browser.crawl",
         "browser.xss_canary",
+        "browser.xss_dom",
     }
 )
 

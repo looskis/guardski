@@ -55,10 +55,14 @@ def _browser_call(transport, request, callback):
 
 
 def _browser_navigate(transport, request, secrets=None):
-
     url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
     _credential_id, material = _browser_material(request, secrets)
-    snapshot = _browser_call(transport, request, lambda engine: engine.navigate(url, material))
+    capture = bool(request.parameters.get("capture_network", False))
+    snapshot = _browser_call(
+        transport,
+        request,
+        lambda engine: engine.navigate(url, material, capture_network=capture),
+    )
     return ActionResult(
         "succeeded",
         "rendered",
@@ -67,7 +71,6 @@ def _browser_navigate(transport, request, secrets=None):
 
 
 def _browser_authenticated(transport, request, secrets=None):
-
     url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
     credential_id, material = _browser_material(request, secrets)
     if material is None:
@@ -90,29 +93,88 @@ def _browser_authenticated(transport, request, secrets=None):
     )
 
 
-def _browser_xss(transport, request, secrets=None):
+def _browser_sinks(transport, request, secrets=None):
+    url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
+    _credential_id, material = _browser_material(request, secrets)
+    result = _browser_call(transport, request, lambda engine: engine.dom_sinks(url, material))
+    return ActionResult("succeeded", "dom_sinks", facts=(("browser_render", url, 0, result),))
 
+
+def _browser_forms(transport, request, secrets=None):
+    url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
+    _credential_id, material = _browser_material(request, secrets)
+    result = _browser_call(transport, request, lambda engine: engine.form_inventory(url, material))
+    return ActionResult("succeeded", "form_inventory", facts=(("browser_render", url, 0, result),))
+
+
+def _browser_crawl(transport, request, secrets=None):
+    url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
+    _credential_id, material = _browser_material(request, secrets)
+    params = request.parameters
+    pages = _browser_call(
+        transport,
+        request,
+        lambda engine: engine.crawl(
+            url,
+            material,
+            max_pages=int(params.get("max_pages", 10)),
+            max_depth=int(params.get("max_depth", 1)),
+            same_origin=bool(params.get("same_origin", True)),
+            capture_network=bool(params.get("capture_network", False)),
+            exclude=tuple(str(item) for item in params.get("exclude", [])),
+        ),
+    )
+    if not pages:
+        return ActionResult("failed", "no_pages")
+    facts = tuple(("browser_render", page.get("url", url), 0, page) for page in pages)
+    return ActionResult("succeeded", f"crawled_{len(pages)}", facts=facts)
+
+
+def _browser_xss(transport, request, secrets=None):
     url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
     param = str(request.parameters.get("param") or "q")
     _credential_id, material = _browser_material(request, secrets)
     result = _browser_call(
         transport, request, lambda engine: engine.xss_canary(url, param, material)
     )
+    return _xss_result(url, result)
+
+
+def _browser_xss_dom(transport, request, secrets=None):
+    url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
+    param = str(request.parameters.get("param") or "q")
+    _credential_id, material = _browser_material(request, secrets)
+    result = _browser_call(transport, request, lambda engine: engine.xss_dom(url, param, material))
+    query = result["variants"].get("query", {})
+    value = {
+        "status": query.get("status"),
+        "final_url": query.get("url", ""),
+        "title": query.get("title", ""),
+        "dom_sha256": query.get("dom_sha256", ""),
+        "dom_bytes": query.get("dom_bytes", 0),
+        "console": [],
+        "xss_dom": result,
+    }
+    return _xss_result(url, result, value=value)
+
+
+def _xss_result(url, result, value=None):
     if result["executed"]:
         detail = "xss_executed"
     elif result["reflected"]:
         detail = "xss_reflected"
     else:
         detail = "no_xss"
-    value = {
-        "status": result["status"],
-        "final_url": result["final_url"],
-        "title": result["title"],
-        "dom_sha256": result["dom_sha256"],
-        "dom_bytes": result["dom_bytes"],
-        "console": [],
-        "xss": result,
-    }
+    if value is None:
+        value = {
+            "status": result["status"],
+            "final_url": result["final_url"],
+            "title": result["title"],
+            "dom_sha256": result["dom_sha256"],
+            "dom_bytes": result["dom_bytes"],
+            "console": [],
+            "xss": result,
+        }
     return ActionResult("succeeded", detail, facts=(("browser_render", url, 0, value),))
 
 
@@ -155,7 +217,11 @@ HANDLERS = {
     "recon.package_inventory": tier_a.run_package_inventory,
     "browser.navigate": _browser_navigate,
     "browser.authenticated": _browser_authenticated,
+    "browser.dom_sinks": _browser_sinks,
+    "browser.form_inventory": _browser_forms,
+    "browser.crawl": _browser_crawl,
     "browser.xss_canary": _browser_xss,
+    "browser.xss_dom": _browser_xss_dom,
     "prove.ssrf_canary": _prove,
     "prove.auth_bypass_read": _prove,
     "prove.marker_write": _prove,
@@ -287,7 +353,8 @@ def _record_facts(store, request, action_id, result, now):
                 sha256=value.get("sha256", ""),
             )
         elif kind == "browser_render":
-            extra = {"xss": value["xss"]} if value.get("xss") else None
+            standard = {"url", "status", "title", "dom_sha256", "dom_bytes", "console"}
+            extra = {key: item for key, item in value.items() if key not in standard}
             fact = facts_mod.record_browser_render(
                 asset_id,
                 subject,
@@ -300,7 +367,7 @@ def _record_facts(store, request, action_id, result, now):
                 source_action_id=action_id,
                 artifact_hash=digest,
                 observed_at=now,
-                extra=extra,
+                extra=extra or None,
             )
         elif kind == "auth_result":
             fact = facts_mod.record_auth_result(

@@ -96,11 +96,12 @@ guardski validate --plan <plan-id> --actor alice
 ## Browser testing (opt-in)
 
 `guardski` can drive a Chromium session for authorized application testing: render
-JavaScript apps, replay an operator-captured session, hash the DOM, capture redacted console
-output, and prove reflected/DOM XSS with a title-only canary. Every navigation and
-subresource is scope-checked; metadata and out-of-scope redirects are aborted; bodies are
-never retained. `browser.xss_canary` is Tier B and needs the normal dry-run gate. The engine
-is optional (`uv sync --extra browser && playwright install chromium`). See
+JavaScript apps, replay an operator-captured session, inventory DOM sinks and forms, crawl
+in-scope links, hash the DOM, capture redacted console/network output, and prove reflected or
+DOM XSS with a title-only canary. Every navigation and subresource is scope-checked;
+metadata and out-of-scope redirects are aborted; bodies are never retained.
+`browser.xss_canary` and `browser.xss_dom` are Tier B and need the normal dry-run gate. The
+engine is optional (`uv sync --extra browser && playwright install chromium`). See
 [scoped browser testing](docs/browser.md).
 
 ```sh

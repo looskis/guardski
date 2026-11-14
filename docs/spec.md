@@ -1298,9 +1298,13 @@ there is no dynamic registration from model output.
 | `confirm.reachability` | A | `addr`, `port` | TCP connect only | `reachability` fact |
 | `confirm.banner` | A | `addr`, `port` | reads the service banner | `service_banner` fact |
 | `confirm.http_status` | A | `url`, `path` | HTTP status of a known path | `http_metadata` fact |
-| `browser.navigate` | A | `url`, `wait_until` | scoped Chromium render; no interaction | `browser_render` fact |
+| `browser.navigate` | A | `url`, `wait_until`, `capture_network` | scoped Chromium render; no interaction | `browser_render` fact |
 | `browser.authenticated` | A | `url` + credential | replay an operator-captured session | `browser_render` + `auth_result` facts |
+| `browser.dom_sinks` | A | `url` | DOM sink and script-source inventory (names only) | `browser_render` fact |
+| `browser.form_inventory` | A | `url` | forms/fields inventory; no submission | `browser_render` fact |
+| `browser.crawl` | A | `url`, `max_pages`, `max_depth`, `same_origin`, `exclude` | bounded GET-only in-scope crawl | one `browser_render` fact per page |
 | `browser.xss_canary` | B | `url`, `param` | title-only canary in one GET parameter | `browser_render` fact |
+| `browser.xss_dom` | B | `url`, `param` | title-only canary via query and fragment | `browser_render` fact |
 | `prove.*` | B | per §6 | non-destructive proof of impact | proof artifacts + facts |
 | `chain.*` | C | per §9 | opt-in lateral movement | per-hop artifacts + facts |
 

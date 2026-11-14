@@ -23,7 +23,7 @@ import sys
 import time
 import urllib.parse
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import sessions
@@ -133,6 +133,7 @@ class Snapshot:
     dom_sha256: str
     dom_bytes: int
     console: list[dict]
+    network: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -142,7 +143,32 @@ class Snapshot:
             "dom_sha256": self.dom_sha256,
             "dom_bytes": self.dom_bytes,
             "console": self.console,
+            "network": self.network or [],
         }
+
+
+SINK_PATTERNS = {
+    "innerHTML": r"\.innerHTML\s*=",
+    "outerHTML": r"\.outerHTML\s*=",
+    "document_write": r"document\.write\s*\(",
+    "eval": r"\beval\s*\(",
+    "new_function": r"new\s+Function\s*\(",
+    "set_timeout_string": r"setTimeout\s*\(\s*['\"]",
+    "location_sink": r"(?:location\.(?:href|assign|replace)\s*=|window\.open\s*\()",
+    "post_message": r"postMessage\s*\(",
+    "react_dangerously_set": r"dangerouslySetInnerHTML",
+}
+
+
+def _sink_inventory(dom: str) -> list[dict]:
+    import re
+
+    found = []
+    for name, pattern in SINK_PATTERNS.items():
+        count = len(re.findall(pattern, dom))
+        if count:
+            found.append({"sink": name, "count": count})
+    return sorted(found, key=lambda item: item["sink"])
 
 
 class BrowserEngine:
@@ -196,8 +222,9 @@ class BrowserEngine:
         context.set_default_timeout(self.timeout * 1000)
         return context
 
-    def _render(self, page, url: str) -> Snapshot:
+    def _render(self, page, url: str, capture_network: bool = False) -> Snapshot:
         console: list[dict] = []
+        network: list[dict] = []
 
         def record(kind):
             def handler(message):
@@ -207,6 +234,25 @@ class BrowserEngine:
 
             return handler
 
+        if capture_network:
+
+            def on_response(response):
+                if len(network) >= 200:
+                    return
+                try:
+                    request = response.request
+                    network.append(
+                        {
+                            "method": request.method,
+                            "url": _redact_query(response.url),
+                            "status": response.status,
+                            "type": request.resource_type,
+                        }
+                    )
+                except Exception:  # noqa: BLE001 - a missing response is not a failure
+                    return
+
+            page.on("response", on_response)
         page.on("console", record("console"))
         page.on("pageerror", record("pageerror"))
         response = page.goto(url, wait_until="domcontentloaded")
@@ -221,16 +267,120 @@ class BrowserEngine:
             dom_sha256=digest,
             dom_bytes=size,
             console=console,
+            network=network,
         )
 
-    def navigate(self, url: str, material: sessions.SessionMaterial | None = None) -> Snapshot:
+    def navigate(
+        self,
+        url: str,
+        material: sessions.SessionMaterial | None = None,
+        capture_network: bool = False,
+    ) -> Snapshot:
         check_url(url, self.scope)
         context = self.context(material)
         try:
             page = context.new_page()
-            return self._render(page, url)
+            return self._render(page, url, capture_network)
         finally:
             context.close()
+
+    def dom_sinks(self, url: str, material: sessions.SessionMaterial | None = None) -> dict:
+        """Inventory dangerous DOM sinks and script sources; never returns code."""
+        check_url(url, self.scope)
+        context = self.context(material)
+        try:
+            page = context.new_page()
+            snapshot = self._render(page, url)
+            dom = page.content()
+            sources = page.eval_on_selector_all("script[src]", "ss => ss.map(s => s.src)")
+            scripts = [_redact_query(str(src)) for src in sources][:50]
+            return {**snapshot.to_dict(), "sinks": _sink_inventory(dom), "scripts": scripts}
+        finally:
+            context.close()
+
+    def form_inventory(self, url: str, material: sessions.SessionMaterial | None = None) -> dict:
+        """List forms and their fields without submitting anything."""
+        check_url(url, self.scope)
+        context = self.context(material)
+        try:
+            page = context.new_page()
+            snapshot = self._render(page, url)
+            forms = page.eval_on_selector_all("form", FORM_SCRIPT)
+            return {**snapshot.to_dict(), "forms": _cap_forms(forms)}
+        finally:
+            context.close()
+
+    def crawl(
+        self,
+        url: str,
+        material: sessions.SessionMaterial | None = None,
+        *,
+        max_pages: int = 10,
+        max_depth: int = 1,
+        same_origin: bool = True,
+        capture_network: bool = False,
+        exclude: tuple[str, ...] = (),
+    ) -> list[dict]:
+        """Bounded, GET-only, in-scope crawl. Every link is re-checked before loading."""
+        check_url(url, self.scope)
+        max_pages = min(max(int(max_pages), 1), 50)
+        max_depth = min(max(int(max_depth), 0), 3)
+        origin = urllib.parse.urlsplit(url).netloc
+        blocked = tuple(item.lower() for item in exclude if item)
+        queue: list[tuple[str, int]] = [(url, 0)]
+        seen: set[str] = set()
+        pages: list[dict] = []
+        context = self.context(material)
+        try:
+            while queue and len(pages) < max_pages:
+                current, depth = queue.pop(0)
+                if current in seen:
+                    continue
+                seen.add(current)
+                if any(token in current.lower() for token in blocked):
+                    continue
+                try:
+                    check_url(current, self.scope)
+                except BrowserScopeError:
+                    continue
+                page = context.new_page()
+                try:
+                    snapshot = self._render(page, current, capture_network)
+                    pages.append(
+                        {
+                            **snapshot.to_dict(),
+                            "url": _redact_query(current),
+                            "depth": depth,
+                        }
+                    )
+                    if depth < max_depth:
+                        hrefs = page.eval_on_selector_all("a[href]", "as => as.map(a => a.href)")
+                        for href in hrefs:
+                            href = str(href).split("#", 1)[0]
+                            if href in seen:
+                                continue
+                            if any(token in href.lower() for token in blocked):
+                                continue
+                            try:
+                                check_url(href, self.scope)
+                            except BrowserScopeError:
+                                continue
+                            if same_origin and urllib.parse.urlsplit(href).netloc != origin:
+                                continue
+                            queue.append((href, depth + 1))
+                except Exception as exc:  # noqa: BLE001 - a failed page is evidence
+                    pages.append(
+                        {
+                            "url": _redact_query(current),
+                            "depth": depth,
+                            "error": type(exc).__name__,
+                        }
+                    )
+                finally:
+                    page.close()
+        finally:
+            context.close()
+        return pages
 
     def xss_canary(
         self,
@@ -247,13 +397,7 @@ class BrowserEngine:
         token = uuid.uuid4().hex
         marker = f"{XSS_TITLE_PREFIX}{token}"
         payload = f'"><img src=x onerror="document.title=\'{marker}\'">'
-        parts = urllib.parse.urlsplit(url)
-        query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-        query = [(key, value) for key, value in query if key != param]
-        query.append((param, payload))
-        injected = urllib.parse.urlunsplit(
-            (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), "")
-        )
+        injected = _with_param(url, param, payload)
         context = self.context(material)
         dialogs: list[str] = []
         try:
@@ -277,6 +421,52 @@ class BrowserEngine:
             "dom_bytes": snapshot.dom_bytes,
         }
 
+    def xss_dom(
+        self,
+        url: str,
+        param: str,
+        material: sessions.SessionMaterial | None = None,
+    ) -> dict:
+        """Try the same title-only canary through the query and the fragment."""
+        check_url(url, self.scope)
+        token = uuid.uuid4().hex
+        marker = f"{XSS_TITLE_PREFIX}{token}"
+        payload = f'"><img src=x onerror="document.title=\'{marker}\'">'
+        base = url.split("#", 1)[0]
+        variants = {
+            "query": _with_param(base, param, payload),
+            "fragment": base + "#" + payload.replace(" ", "%20"),
+        }
+        results: dict[str, dict] = {}
+        context = self.context(material)
+        try:
+            for name, target in variants.items():
+                page = context.new_page()
+                try:
+                    snapshot = self._render(page, target)
+                    results[name] = {
+                        "url": _redact_query(target),
+                        "status": snapshot.status,
+                        "title": snapshot.title,
+                        "reflected": token in page.content(),
+                        "executed": snapshot.title == marker,
+                        "dom_sha256": snapshot.dom_sha256,
+                        "dom_bytes": snapshot.dom_bytes,
+                    }
+                except Exception as exc:  # noqa: BLE001 - a blocked variant is evidence
+                    results[name] = {"url": _redact_query(target), "error": type(exc).__name__}
+                finally:
+                    page.close()
+        finally:
+            context.close()
+        return {
+            "token": token,
+            "param": param,
+            "variants": results,
+            "executed": any(item.get("executed") for item in results.values()),
+            "reflected": any(item.get("reflected") for item in results.values()),
+        }
+
 
 def _redact_query(url: str) -> str:
     parts = urllib.parse.urlsplit(url)
@@ -286,14 +476,68 @@ def _redact_query(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
+def _with_param(url: str, param: str, value: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    query = [
+        (key, item)
+        for key, item in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if key != param
+    ]
+    query.append((param, value))
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), "")
+    )
+
+
+FORM_SCRIPT = """forms => forms.map(form => ({
+  action: form.action || '',
+  method: (form.method || 'get').toLowerCase(),
+  id: form.id || '',
+  inputs: Array.from(form.querySelectorAll('input,textarea,select')).map(field => ({
+    name: field.name || '',
+    type: (field.type || field.tagName || '').toLowerCase(),
+    id: field.id || '',
+    autocomplete: field.autocomplete || ''
+  })).slice(0, 100)
+})).slice(0, 50)"""
+
+
+def _cap_forms(forms) -> list[dict]:
+    capped = []
+    for form in forms or []:
+        inputs = []
+        for item in (form.get("inputs") or [])[:100]:
+            inputs.append(
+                {
+                    "name": redact_text(str(item.get("name", ""))[:200])[0],
+                    "type": str(item.get("type", ""))[:20],
+                    "id": redact_text(str(item.get("id", ""))[:200])[0],
+                    "autocomplete": str(item.get("autocomplete", ""))[:50],
+                }
+            )
+        capped.append(
+            {
+                "action": _redact_query(str(form.get("action", ""))),
+                "method": str(form.get("method", ""))[:10],
+                "id": redact_text(str(form.get("id", ""))[:200])[0],
+                "inputs": inputs,
+            }
+        )
+    return capped[:50]
+
+
 def simulate(request) -> dict:
     """Dry-run description for a browser action; touches no target (SPEC §6)."""
     params = request.parameters
     plans = {
         "browser.navigate": "load the URL in Chromium, hash the DOM, and discard the body",
         "browser.authenticated": "replay the operator's session and load the URL",
+        "browser.dom_sinks": "inventory dangerous DOM sinks and script sources by name only",
+        "browser.form_inventory": "list forms and fields without submitting anything",
+        "browser.crawl": "bounded GET-only crawl of in-scope links; hash each DOM",
         "browser.xss_canary": "inject a title-only canary into one GET parameter and check "
         "whether it is reflected or executed",
+        "browser.xss_dom": "try the title-only canary through the query and the fragment",
     }
     return {
         "action_id": request.action_id,

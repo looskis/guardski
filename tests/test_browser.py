@@ -7,7 +7,7 @@ import pytest
 
 from guardski import browser, sessions
 from guardski.actions import CATALOG, ActionRequest
-from guardski.actions.executor import _browser_xss, execute
+from guardski.actions.executor import _browser_xss, _browser_xss_dom, execute
 from guardski.roe import RoE
 from guardski.scanners import Finding
 
@@ -21,7 +21,15 @@ def make_roe(**over):
         expires_at=NOW + 100_000,
         scope_allow=("10.0.0.0/24",),
         max_tier="B",
-        allowed_actions=("browser.navigate", "browser.authenticated", "browser.xss_canary"),
+        allowed_actions=(
+            "browser.navigate",
+            "browser.authenticated",
+            "browser.dom_sinks",
+            "browser.form_inventory",
+            "browser.crawl",
+            "browser.xss_canary",
+            "browser.xss_dom",
+        ),
     )
     base.update(over)
     return RoE(**base)
@@ -44,6 +52,7 @@ class Snapshot:
             "dom_sha256": self.dom_sha256,
             "dom_bytes": self.dom_bytes,
             "console": self.console,
+            "network": [],
         }
 
 
@@ -51,9 +60,39 @@ class FakeBrowser:
     def __init__(self):
         self.seen = None
 
-    def navigate(self, url, material=None):
-        self.seen = (url, material)
+    def navigate(self, url, material=None, capture_network=False):
+        self.seen = (url, material, capture_network)
         return Snapshot()
+
+    def dom_sinks(self, url, material=None):
+        self.seen = (url, material)
+        data = Snapshot().to_dict()
+        data.update(sinks=[{"sink": "innerHTML", "count": 2}], scripts=["http://10.0.0.5/app.js"])
+        return data
+
+    def form_inventory(self, url, material=None):
+        self.seen = (url, material)
+        data = Snapshot().to_dict()
+        data.update(
+            forms=[
+                {
+                    "action": "http://10.0.0.5/login?x=<redacted>",
+                    "method": "post",
+                    "id": "login",
+                    "inputs": [{"name": "user", "type": "text", "id": "u", "autocomplete": ""}],
+                }
+            ]
+        )
+        return data
+
+    def crawl(self, url, material=None, **options):
+        self.seen = (url, material, options)
+        pages = []
+        for path in ("/", "/about"):
+            data = Snapshot().to_dict()
+            data.update(url=f"http://10.0.0.5{path}", depth=0)
+            pages.append(data)
+        return pages
 
     def xss_canary(self, url, param, material=None):
         self.seen = (url, param, material)
@@ -69,6 +108,33 @@ class FakeBrowser:
             "title": "GUARDSKI-XSS-t",
             "dom_sha256": "b" * 64,
             "dom_bytes": 99,
+        }
+
+    def xss_dom(self, url, param, material=None):
+        self.seen = (url, param, material)
+        return {
+            "token": "t",
+            "param": param,
+            "variants": {
+                "query": {
+                    "url": "http://10.0.0.5/?q=<redacted>",
+                    "status": 200,
+                    "title": "GUARDSKI-XSS-t",
+                    "reflected": True,
+                    "executed": True,
+                    "dom_sha256": "c" * 64,
+                    "dom_bytes": 55,
+                },
+                "fragment": {
+                    "url": "http://10.0.0.5/#<redacted>",
+                    "status": 200,
+                    "title": "Dashboard",
+                    "reflected": False,
+                    "executed": False,
+                },
+            },
+            "executed": True,
+            "reflected": True,
         }
 
 
@@ -180,6 +246,68 @@ def test_xss_canary_reports_execution_without_storing_the_dom():
     value = result.facts[0][3]
     assert value["xss"]["executed"] is True
     assert value["dom_sha256"] == "b" * 64
+
+
+def test_browser_dom_sinks_and_forms_record_inventory(config, store):
+    for action in ("browser.dom_sinks", "browser.form_inventory"):
+        request = ActionRequest(
+            action_id=action,
+            tier="A",
+            targets=("http://10.0.0.5/",),
+            asset_ids=("asset:10.0.0.5",),
+            parameters={"url": "http://10.0.0.5/"},
+        )
+        result = execute(store, config, make_roe(), request, transport=FakeTransport(), now=NOW)
+        assert result["status"] == "succeeded", result
+    values = [
+        json.loads(row["value_json"])
+        for row in store.db.execute(
+            "SELECT value_json FROM asset_facts WHERE kind='browser_render'"
+        )
+    ]
+    assert any(value.get("sinks") for value in values)
+    assert any(value.get("forms") for value in values)
+
+
+def test_browser_crawl_records_one_fact_per_page(config, store):
+    request = ActionRequest(
+        action_id="browser.crawl",
+        tier="A",
+        targets=("http://10.0.0.5/",),
+        asset_ids=("asset:10.0.0.5",),
+        parameters={"url": "http://10.0.0.5/", "max_pages": 5, "max_depth": 1},
+    )
+    result = execute(store, config, make_roe(), request, transport=FakeTransport(), now=NOW)
+    assert result["status"] == "succeeded"
+    assert result["detail"] == "crawled_2"
+    count = store.db.execute(
+        "SELECT COUNT(*) FROM asset_facts WHERE kind='browser_render'"
+    ).fetchone()[0]
+    assert count == 2
+
+
+def test_xss_dom_reports_whether_the_fragment_executes():
+    transport = FakeTransport()
+    request = ActionRequest(
+        action_id="browser.xss_dom",
+        tier="B",
+        targets=("http://10.0.0.5/",),
+        parameters={"url": "http://10.0.0.5/", "param": "q"},
+    )
+    result = _browser_xss_dom(transport, request)
+    assert result.status == "succeeded"
+    assert result.detail == "xss_executed"
+    value = result.facts[0][3]
+    assert value["xss_dom"]["variants"]["query"]["executed"] is True
+    assert value["xss_dom"]["variants"]["fragment"]["executed"] is False
+
+
+def test_sink_inventory_names_sinks_without_returning_code():
+    sinks = browser._sink_inventory(
+        "<script>document.getElementById('x').innerHTML = data; eval(x);</script>"
+    )
+    assert {item["sink"] for item in sinks} == {"innerHTML", "eval"}
+    assert all(set(item) == {"sink", "count"} for item in sinks)
 
 
 def test_xss_canary_is_tier_b(config, store):
