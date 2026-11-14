@@ -25,6 +25,7 @@ TTL_SECONDS: dict[str, int] = {
     "host_observation": 1 * DAYS,
     "network_path": 7 * DAYS,
     "browser_render": 7 * DAYS,
+    "web_probe": 7 * DAYS,
 }
 
 KNOWN_KINDS = tuple(TTL_SECONDS)
@@ -371,6 +372,31 @@ def record_path(
         asset_id,
         subject or asset_id,
         {"hops": list(hops)},
+        provenance={"origin": "action", "action_id": source_action_id},
+        artifact_hash=artifact_hash,
+        observed_at=observed_at,
+        source_action_id=source_action_id,
+    )
+
+
+def record_web_probe(
+    asset_id,
+    subject,
+    *,
+    module,
+    injectable,
+    result,
+    source_action_id,
+    artifact_hash,
+    observed_at,
+):
+    """A bounded exploit probe: the verdict and hashes, never the response body."""
+    value = {"module": module, "injectable": bool(injectable), "result": result}
+    return _make(
+        "web_probe",
+        asset_id,
+        subject or module,
+        value,
         provenance={"origin": "action", "action_id": source_action_id},
         artifact_hash=artifact_hash,
         observed_at=observed_at,

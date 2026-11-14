@@ -1305,6 +1305,10 @@ there is no dynamic registration from model output.
 | `browser.crawl` | A | `url`, `max_pages`, `max_depth`, `same_origin`, `exclude` | bounded GET-only in-scope crawl | one `browser_render` fact per page |
 | `browser.xss_canary` | B | `url`, `param` | title-only canary in one GET parameter | `browser_render` fact |
 | `browser.xss_dom` | B | `url`, `param` | title-only canary via query and fragment | `browser_render` fact |
+| `web.sqli_error` | B | `url`, `param`, `value` | fixed quote/comment payloads; DB error signature | `web_probe` fact |
+| `web.sqli_boolean` | B | `url`, `param`, `value`, `rounds` | stable 1=1 vs 1=2 difference; no extraction | `web_probe` fact |
+| `web.open_redirect` | B | `url`, `param` | canary destination; `Location` header only | `web_probe` fact |
+| `web.xss_reflect` | A | `url`, `param` | raw vs encoded reflection (a lead) | `web_probe` fact |
 | `prove.*` | B | per §6 | non-destructive proof of impact | proof artifacts + facts |
 | `chain.*` | C | per §9 | opt-in lateral movement | per-hop artifacts + facts |
 

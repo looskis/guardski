@@ -8,6 +8,13 @@ All notable changes to Guardski are documented here. The format follows
 
 ### Added
 
+- **Bounded exploit modules.** `web.sqli_error` and `web.sqli_boolean` prove SQL injection
+  via fixed error signatures and a stable 1=1/1=2 response difference; `web.open_redirect`
+  inspects only a non-resolving canary `Location`; `web.xss_reflect` reports raw/encoded
+  reflection. Payloads are code constants, redirects are not followed, responses are capped
+  and hashed, and only verdicts/hashes are stored as `web_probe` facts. Tier-B proofs set
+  the finding's `exploited_confirmed_at` and join the verified evidence bundle. See
+  `docs/exploits.md` and `lab/vulnerable_app.py`.
 - **Scoped browser testing (opt-in).** `browser.navigate`, `browser.authenticated`,
   `browser.dom_sinks`, `browser.form_inventory`, and `browser.crawl` render and inventory
   Chromium pages with an operator-captured session; `browser.xss_canary` and

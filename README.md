@@ -114,6 +114,19 @@ Guardski never enters credentials, solves MFA, reads a browser profile, or expor
 cookies from a target. The operator logs in manually; only the resulting `0600` storage
 state is saved.
 
+## HTTP exploit modules
+
+Bounded proof modules turn a scan finding into evidence without extracting data: error-based
+and boolean SQL injection (`web.sqli_error`, `web.sqli_boolean`), header-level open redirect,
+and raw-reflection detection. Payloads are fixed in code, redirects are not followed,
+responses are hashed and discarded, and Tier-B modules require a plan, dry run, and
+approval. A successful proof sets the finding's `exploited_confirmed_at` and joins the
+verified evidence bundle. See [bounded exploit modules](docs/exploits.md).
+
+```sh
+uv run python lab/vulnerable_app.py --port 8099   # isolated lab only
+```
+
 ## Quick start
 
 Requirements: Linux or macOS, Python 3.12+, and the scanner binaries required by

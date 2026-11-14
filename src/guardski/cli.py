@@ -822,6 +822,10 @@ def main(argv: list[str] | None = None) -> int:
                             from . import browser as browser_mod
 
                             entry["simulation"] = browser_mod.simulate(request)
+                        elif action.startswith("web."):
+                            from .actions import web as web_mod
+
+                            entry["simulation"] = web_mod.simulate(request)
                         else:
                             entry["simulation"] = prover.simulate(request)
                     if tier_c:

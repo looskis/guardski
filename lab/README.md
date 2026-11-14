@@ -122,7 +122,13 @@ actions (`browser.navigate`, `browser.authenticated`, `browser.xss_canary`) and
 addresses. Log in yourself in the opened browser; Guardski saves only the `0600` storage
 state. See `docs/browser.md`.
 
-## 9. Local model
+## 9. Exploit modules
+
+`lab/vulnerable_app.py` is a deliberately vulnerable local server for the end-to-end proof
+loop. Point an RoE at `127.0.0.1/32`, record a finding, let the agent plan
+`web.sqli_boolean`, dry-run and approve, then execute. See `docs/exploits.md`.
+
+## 10. Local model
 
 `[model]` is OpenAI-compatible. Point `endpoint` at Ollama, llama.cpp, or vLLM and set
 `provider = "openai"`; no code change is needed. Keep the stub provider for CI.

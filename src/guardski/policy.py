@@ -30,6 +30,10 @@ HOST_SCOPED_ACTIONS = frozenset(
         "browser.crawl",
         "browser.xss_canary",
         "browser.xss_dom",
+        "web.sqli_error",
+        "web.sqli_boolean",
+        "web.open_redirect",
+        "web.xss_reflect",
     }
 )
 

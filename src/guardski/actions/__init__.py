@@ -218,6 +218,49 @@ SCHEMAS = {
         "properties": {"url": {"type": "string"}, "param": {"type": "string"}},
         "additionalProperties": False,
     },
+    "web.sqli_error": {
+        "type": "object",
+        "required": ["url", "param"],
+        "properties": {
+            "url": {"type": "string"},
+            "param": {"type": "string"},
+            "value": {"type": "string"},
+            "timeout": {"type": "number"},
+        },
+        "additionalProperties": False,
+    },
+    "web.sqli_boolean": {
+        "type": "object",
+        "required": ["url", "param"],
+        "properties": {
+            "url": {"type": "string"},
+            "param": {"type": "string"},
+            "value": {"type": "string"},
+            "rounds": {"type": "integer"},
+            "timeout": {"type": "number"},
+        },
+        "additionalProperties": False,
+    },
+    "web.open_redirect": {
+        "type": "object",
+        "required": ["url", "param"],
+        "properties": {
+            "url": {"type": "string"},
+            "param": {"type": "string"},
+            "timeout": {"type": "number"},
+        },
+        "additionalProperties": False,
+    },
+    "web.xss_reflect": {
+        "type": "object",
+        "required": ["url", "param"],
+        "properties": {
+            "url": {"type": "string"},
+            "param": {"type": "string"},
+            "timeout": {"type": "number"},
+        },
+        "additionalProperties": False,
+    },
 }
 RECON_SPECS = (
     _spec("recon.nmap_rescan", "A", OBJECT, True, True),
@@ -258,6 +301,16 @@ BROWSER_SPECS = (
 for _action in BROWSER_SPECS:
     _register(_action)
 
+WEB_SPECS = (
+    _spec("web.sqli_error", "B", OBJECT, True, True),
+    _spec("web.sqli_boolean", "B", OBJECT, True, True),
+    _spec("web.open_redirect", "B", OBJECT, True, True),
+    _spec("web.xss_reflect", "A", OBJECT, True, True),
+)
+
+for _action in WEB_SPECS:
+    _register(_action)
+
 # Tier-C is a composition, not a new offensive primitive: a chain may only sequence
 # already-cataloged Tier-A/B hops. Scanner subprocesses, browser sessions, and chains
 # themselves are excluded, so a chain cannot widen scope, recurse, or spawn an unbounded
@@ -268,6 +321,7 @@ CHAIN_HOP_ACTIONS = tuple(
     if CATALOG[action_id]["tier"] in ("A", "B")
     and action_id not in ("recon.nmap_rescan", "recon.nuclei_targeted")
     and not action_id.startswith("browser.")
+    and not action_id.startswith("web.")
 )
 CHAIN_SPECS = (_spec("chain.sequence", "C", OBJECT, False, True),)
 

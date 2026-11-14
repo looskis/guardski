@@ -178,6 +178,55 @@ def _xss_result(url, result, value=None):
     return ActionResult("succeeded", detail, facts=(("browser_render", url, 0, value),))
 
 
+def _proof_detail(module: str, injectable: bool) -> str:
+    return f"proof_succeeded: {module}" if injectable else f"no_proof: {module}"
+
+
+def _web_sqli_error(transport, request, secrets=None):
+    from . import web
+
+    result = web.sqli_error(request)
+    return ActionResult(
+        "succeeded",
+        _proof_detail("sqli_error", result["injectable"]),
+        facts=(("web_probe", web._url(request), 0, result),),
+    )
+
+
+def _web_sqli_boolean(transport, request, secrets=None):
+    from . import web
+
+    result = web.sqli_boolean(request)
+    return ActionResult(
+        "succeeded",
+        _proof_detail("sqli_boolean", result["injectable"]),
+        facts=(("web_probe", web._url(request), 0, result),),
+    )
+
+
+def _web_open_redirect(transport, request, secrets=None):
+    from . import web
+
+    result = web.open_redirect(request)
+    return ActionResult(
+        "succeeded",
+        _proof_detail("open_redirect", result["injectable"]),
+        facts=(("web_probe", web._url(request), 0, result),),
+    )
+
+
+def _web_xss_reflect(transport, request, secrets=None):
+    from . import web
+
+    result = web.xss_reflect(request)
+    detail = "reflected" if result["reflected"] else "not_reflected"
+    return ActionResult(
+        "succeeded",
+        detail,
+        facts=(("web_probe", web._url(request), 0, result),),
+    )
+
+
 def _sbom_match(transport, request, secrets=None):
     asset_id = request.asset_ids[0] if request.asset_ids else ""
     value = {
@@ -222,6 +271,10 @@ HANDLERS = {
     "browser.crawl": _browser_crawl,
     "browser.xss_canary": _browser_xss,
     "browser.xss_dom": _browser_xss_dom,
+    "web.sqli_error": _web_sqli_error,
+    "web.sqli_boolean": _web_sqli_boolean,
+    "web.open_redirect": _web_open_redirect,
+    "web.xss_reflect": _web_xss_reflect,
     "prove.ssrf_canary": _prove,
     "prove.auth_bypass_read": _prove,
     "prove.marker_write": _prove,
@@ -368,6 +421,20 @@ def _record_facts(store, request, action_id, result, now):
                 artifact_hash=digest,
                 observed_at=now,
                 extra=extra or None,
+            )
+        elif kind == "web_probe":
+            result = {
+                key: item for key, item in value.items() if key not in ("module", "injectable")
+            }
+            fact = facts_mod.record_web_probe(
+                asset_id,
+                subject,
+                module=value.get("module", ""),
+                injectable=bool(value.get("injectable")),
+                result=result,
+                source_action_id=action_id,
+                artifact_hash=digest,
+                observed_at=now,
             )
         elif kind == "auth_result":
             fact = facts_mod.record_auth_result(
@@ -558,6 +625,8 @@ def execute(
     outcome = None
     if result.detail.startswith("cleanup_failed") and request.finding_ids:
         outcome = "cleanup_failed"
+    elif result.detail.startswith("proof_succeeded") and request.finding_ids:
+        outcome = "proof_succeeded"
     elif result.detail == "reachable" and request.finding_ids:
         outcome = "confirmed"
     elif result.detail == "unreachable" and request.finding_ids:

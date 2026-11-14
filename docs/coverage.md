@@ -151,6 +151,12 @@ lab described in `lab/README.md`.
   removed and verified.
 - **Agent eval harness.** `guardski eval` runs deterministic scenarios (KEV prioritization,
   illegal action rejection, coverage-gap honesty, plan dedup) with the stub provider.
+- **Bounded exploit modules (opt-in Tier B).** `web.sqli_error` and `web.sqli_boolean`
+  prove SQL injection by fixed error signatures and a stable 1=1/1=2 difference;
+  `web.open_redirect` inspects only a non-resolving canary `Location`; `web.xss_reflect`
+  reports raw reflection. Payloads are code constants, redirects are not followed, responses
+  are hashed and discarded, and a successful proof sets `exploited_confirmed_at` with a
+  `web_probe` fact. See [bounded exploit modules](exploits.md).
 - **Tier-C chaining (opt-in).** `chain.sequence` composes Tier-A/B actions across assets
   under dual-signed RoE approval, one `approve-action` per instance, an open investigation,
   and live cited facts. Every hop is a separately authorized action row; a failed hop or
