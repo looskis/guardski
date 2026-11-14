@@ -249,7 +249,8 @@ def host_in_scope(host: str, scope: list[str]) -> bool:
     return False
 
 
-def _blocked_destination(host: str) -> str:
+def destination_block_reason(host: str) -> str:
+    """Return why a host is never a legal destination, or an empty string."""
     if host in _METADATA_HOSTS:
         return "metadata host"
     try:
@@ -266,6 +267,9 @@ def _blocked_destination(host: str) -> str:
         if address in ipaddress.ip_network("169.254.169.254/32"):
             return "metadata address"
     return ""
+
+
+_blocked_destination = destination_block_reason
 
 
 def headers_for_url(

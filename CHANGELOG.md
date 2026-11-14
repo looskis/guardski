@@ -8,6 +8,14 @@ All notable changes to Guardski are documented here. The format follows
 
 ### Added
 
+- **Scoped browser testing (opt-in).** `browser.navigate` and `browser.authenticated`
+  render Chromium pages with an operator-captured session; `browser.xss_canary` proves
+  reflected/DOM XSS with a title-only canary under the Tier-B dry-run gate. Every request
+  is scope-checked, out-of-scope and metadata destinations are aborted, DOM is hashed and
+  discarded, and console output is redacted. `session capture` launches a browser for a
+  manual operator login (MFA included) and saves `storage_state` as a `0600` file; Guardski
+  never enters credentials, solves MFA, reads a browser profile, or exports real cookies.
+  Playwright is an optional `browser` extra. See `docs/browser.md`.
 - **Tier-C chaining (opt-in).** `chain.sequence` composes the existing Tier-A/B catalog
   across assets: dual-signed RoE (`max_tier = "C"`), a plan-level dry run, one
   `approve-action` per instance, an open investigation, and live cited facts. Each hop is a

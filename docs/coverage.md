@@ -156,6 +156,13 @@ lab described in `lab/README.md`.
   and live cited facts. Every hop is a separately authorized action row; a failed hop or
   cleanup halts the chain. It adds no new offensive primitive, cannot recurse or widen
   scope, and excludes scanner subprocesses. See [Tier-C chaining](tier-c.md).
+- **Scoped browser testing (opt-in).** `browser.navigate` and `browser.authenticated` render
+  JavaScript apps with an operator-captured session; `browser.xss_canary` proves
+  reflected/DOM XSS with a title-only marker under the Tier-B dry-run gate. Every request is
+  scope-checked, metadata/out-of-scope redirects are aborted, DOM is hashed and discarded,
+  and console output is redacted. Operators log in manually; Guardski never enters
+  credentials, solves MFA, reads a browser profile, or exports real cookies. See
+  [scoped browser testing](browser.md). Playwright is an optional extra.
 
 Still out of scope or not implemented: full authenticated application/business-logic
 testing (operator-provided session diffing covers GET-only authorization checks; there is

@@ -38,6 +38,29 @@ uv run guardski --config engagement.toml session diff \
 `session diff` exits `1` when it finds any `candidate_more_access`, so it can gate a
 pipeline. It exits `0` otherwise. Operational errors still exit `2`.
 
+## Capturing a session with a browser
+
+With the optional browser extra installed, you can let Guardski open a browser, log in
+yourself, and save the resulting storage state instead of exporting it by hand:
+
+```sh
+uv sync --extra browser
+playwright install chromium
+
+uv run guardski --config engagement.toml session capture \
+  --url https://app.acme.test/login \
+  --scope app.acme.test \
+  --output ~/engagements/acme/session.json \
+  --credential acme-low --actor you
+```
+
+The browser opens headed. Guardski waits for you to log in (including MFA) and press Enter,
+then writes cookies and localStorage origins to a `0600` file and registers only the
+`file:` reference. It never enters credentials, solves MFA, reads a browser profile, or
+prints cookie values. `--allow-private` is required for an owned lab. The same file works
+with `session check`, `session headers`, `session diff`, and the `browser.*` actions. See
+[scoped browser testing](browser.md).
+
 ## Accepted material
 
 ### JSON

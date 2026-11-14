@@ -114,7 +114,15 @@ uv run guardski --config lab/guardski.lab.toml eval
 Runs deterministic scenarios (KEV prioritization, illegal action rejection, coverage-gap
 honesty, plan dedup) against the stub provider and reports a pass rate.
 
-## 8. Local model
+## 8. Browser testing
+
+`uv sync --extra browser && playwright install chromium` enables the scoped browser
+actions (`browser.navigate`, `browser.authenticated`, `browser.xss_canary`) and
+`session capture`. Point `--scope` at the lab host and use `--allow-private` for RFC1918
+addresses. Log in yourself in the opened browser; Guardski saves only the `0600` storage
+state. See `docs/browser.md`.
+
+## 9. Local model
 
 `[model]` is OpenAI-compatible. Point `endpoint` at Ollama, llama.cpp, or vLLM and set
 `provider = "openai"`; no code change is needed. Keep the stub provider for CI.

@@ -23,6 +23,9 @@ HOST_SCOPED_ACTIONS = frozenset(
         "prove.marker_write",
         "prove.default_credential",
         "chain.sequence",
+        "browser.navigate",
+        "browser.authenticated",
+        "browser.xss_canary",
     }
 )
 

@@ -16,6 +16,9 @@ dependencies = ["croniter==6.2.4", "defusedxml==0.7.1"]
 # Ed25519 RoE signing and bundle signing (SPEC §5.1, §8.1). Optional so the offline core
 # installs without it; signature paths raise a clear error when it is absent.
 signing = ["cryptography>=42"]
+# Scoped browser execution for authorized application testing. Optional: the Playwright
+# package plus a locally installed Chromium; nothing is downloaded at runtime.
+browser = ["playwright>=1.45"]
 
 [project.scripts]
 guardski = "guardski.cli:main"

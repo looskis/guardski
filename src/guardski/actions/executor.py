@@ -25,6 +25,97 @@ def _limiter(config):
     return _LIMITERS[key]
 
 
+def _browser_scope(request):
+    from .. import browser as browser_mod
+
+    entries = tuple(request.targets) or (str(request.parameters.get("url") or ""),)
+    # The policy engine already authorized these targets, so private RFC1918 space inside
+    # them is intentional. Metadata/link-local and out-of-scope requests are still refused.
+    return browser_mod.Scope(entries, allow_private=True)
+
+
+def _browser_material(request, secrets):
+    from .. import sessions as sessions_mod
+
+    for credential_id in request.credential_ids:
+        text = (secrets or {}).get(credential_id)
+        if text:
+            return credential_id, sessions_mod.parse_material(text)
+    return "", None
+
+
+def _browser_call(transport, request, callback):
+    engine = getattr(transport, "browser", None)
+    if engine is not None:
+        return callback(engine)
+    from .. import browser as browser_mod
+
+    with browser_mod.BrowserEngine(_browser_scope(request), allow_private=True) as owned:
+        return callback(owned)
+
+
+def _browser_navigate(transport, request, secrets=None):
+
+    url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
+    _credential_id, material = _browser_material(request, secrets)
+    snapshot = _browser_call(transport, request, lambda engine: engine.navigate(url, material))
+    return ActionResult(
+        "succeeded",
+        "rendered",
+        facts=(("browser_render", url, 0, snapshot.to_dict()),),
+    )
+
+
+def _browser_authenticated(transport, request, secrets=None):
+
+    url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
+    credential_id, material = _browser_material(request, secrets)
+    if material is None:
+        return ActionResult("failed", "missing_credential")
+    snapshot = _browser_call(transport, request, lambda engine: engine.navigate(url, material))
+    authenticated = snapshot.status is not None and snapshot.status < 400
+    auth_value = {
+        "credential_id": credential_id,
+        "authenticated": authenticated,
+        "role_hint": "",
+        "status": snapshot.status,
+    }
+    return ActionResult(
+        "succeeded",
+        "authenticated" if authenticated else "unauthenticated",
+        facts=(
+            ("browser_render", url, 0, snapshot.to_dict()),
+            ("auth_result", url, 0, auth_value),
+        ),
+    )
+
+
+def _browser_xss(transport, request, secrets=None):
+
+    url = str(request.parameters.get("url") or (request.targets[0] if request.targets else ""))
+    param = str(request.parameters.get("param") or "q")
+    _credential_id, material = _browser_material(request, secrets)
+    result = _browser_call(
+        transport, request, lambda engine: engine.xss_canary(url, param, material)
+    )
+    if result["executed"]:
+        detail = "xss_executed"
+    elif result["reflected"]:
+        detail = "xss_reflected"
+    else:
+        detail = "no_xss"
+    value = {
+        "status": result["status"],
+        "final_url": result["final_url"],
+        "title": result["title"],
+        "dom_sha256": result["dom_sha256"],
+        "dom_bytes": result["dom_bytes"],
+        "console": [],
+        "xss": result,
+    }
+    return ActionResult("succeeded", detail, facts=(("browser_render", url, 0, value),))
+
+
 def _sbom_match(transport, request, secrets=None):
     asset_id = request.asset_ids[0] if request.asset_ids else ""
     value = {
@@ -62,6 +153,9 @@ HANDLERS = {
     "recon.tls_inspect": tier_a.run_tls_inspect,
     "recon.auth_check": tier_a.run_auth_check,
     "recon.package_inventory": tier_a.run_package_inventory,
+    "browser.navigate": _browser_navigate,
+    "browser.authenticated": _browser_authenticated,
+    "browser.xss_canary": _browser_xss,
     "prove.ssrf_canary": _prove,
     "prove.auth_bypass_read": _prove,
     "prove.marker_write": _prove,
@@ -191,6 +285,22 @@ def _record_facts(store, request, action_id, result, now):
                 not_before=value.get("not_before"),
                 not_after=value.get("not_after"),
                 sha256=value.get("sha256", ""),
+            )
+        elif kind == "browser_render":
+            extra = {"xss": value["xss"]} if value.get("xss") else None
+            fact = facts_mod.record_browser_render(
+                asset_id,
+                subject,
+                url=value.get("url", subject),
+                status=value.get("status"),
+                title=value.get("title", ""),
+                dom_sha256=value.get("dom_sha256", ""),
+                dom_bytes=value.get("dom_bytes", 0),
+                console=value.get("console", []),
+                source_action_id=action_id,
+                artifact_hash=digest,
+                observed_at=now,
+                extra=extra,
             )
         elif kind == "auth_result":
             fact = facts_mod.record_auth_result(

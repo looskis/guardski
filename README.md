@@ -93,6 +93,26 @@ guardski approve-action <approval-token> --actor alice
 guardski validate --plan <plan-id> --actor alice
 ```
 
+## Browser testing (opt-in)
+
+`guardski` can drive a Chromium session for authorized application testing: render
+JavaScript apps, replay an operator-captured session, hash the DOM, capture redacted console
+output, and prove reflected/DOM XSS with a title-only canary. Every navigation and
+subresource is scope-checked; metadata and out-of-scope redirects are aborted; bodies are
+never retained. `browser.xss_canary` is Tier B and needs the normal dry-run gate. The engine
+is optional (`uv sync --extra browser && playwright install chromium`). See
+[scoped browser testing](docs/browser.md).
+
+```sh
+guardski --config engagement.toml session capture \
+  --url https://app.acme.test/login --scope app.acme.test \
+  --output ~/engagements/acme/session.json --credential acme-low --actor you
+```
+
+Guardski never enters credentials, solves MFA, reads a browser profile, or exports real
+cookies from a target. The operator logs in manually; only the resulting `0600` storage
+state is saved.
+
 ## Quick start
 
 Requirements: Linux or macOS, Python 3.12+, and the scanner binaries required by

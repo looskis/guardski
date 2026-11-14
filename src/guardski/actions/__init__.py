@@ -165,6 +165,27 @@ SCHEMAS = {
         },
         "additionalProperties": False,
     },
+    "browser.navigate": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+            "url": {"type": "string"},
+            "wait_until": {"enum": ["load", "domcontentloaded", "networkidle"]},
+        },
+        "additionalProperties": False,
+    },
+    "browser.authenticated": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {"url": {"type": "string"}},
+        "additionalProperties": False,
+    },
+    "browser.xss_canary": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {"url": {"type": "string"}, "param": {"type": "string"}},
+        "additionalProperties": False,
+    },
 }
 RECON_SPECS = (
     _spec("recon.nmap_rescan", "A", OBJECT, True, True),
@@ -192,14 +213,25 @@ PROVE_SPECS = (
 for _action in PROVE_SPECS:
     _register(_action)
 
+BROWSER_SPECS = (
+    _spec("browser.navigate", "A", OBJECT, True, True),
+    _spec("browser.authenticated", "A", OBJECT, True, True),
+    _spec("browser.xss_canary", "B", OBJECT, True, True),
+)
+
+for _action in BROWSER_SPECS:
+    _register(_action)
+
 # Tier-C is a composition, not a new offensive primitive: a chain may only sequence
-# already-cataloged Tier-A/B hops. Scanner subprocesses and chains themselves are excluded,
-# so a chain cannot widen scope, recurse, or spawn an unbounded scan (SPEC §9).
+# already-cataloged Tier-A/B hops. Scanner subprocesses, browser sessions, and chains
+# themselves are excluded, so a chain cannot widen scope, recurse, or spawn an unbounded
+# scan (SPEC §9).
 CHAIN_HOP_ACTIONS = tuple(
     action_id
     for action_id in CATALOG
     if CATALOG[action_id]["tier"] in ("A", "B")
     and action_id not in ("recon.nmap_rescan", "recon.nuclei_targeted")
+    and not action_id.startswith("browser.")
 )
 CHAIN_SPECS = (_spec("chain.sequence", "C", OBJECT, False, True),)
 

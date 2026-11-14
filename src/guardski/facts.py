@@ -24,6 +24,7 @@ TTL_SECONDS: dict[str, int] = {
     "sbom_component": 30 * DAYS,
     "host_observation": 1 * DAYS,
     "network_path": 7 * DAYS,
+    "browser_render": 7 * DAYS,
 }
 
 KNOWN_KINDS = tuple(TTL_SECONDS)
@@ -370,6 +371,44 @@ def record_path(
         asset_id,
         subject or asset_id,
         {"hops": list(hops)},
+        provenance={"origin": "action", "action_id": source_action_id},
+        artifact_hash=artifact_hash,
+        observed_at=observed_at,
+        source_action_id=source_action_id,
+    )
+
+
+def record_browser_render(
+    asset_id,
+    subject,
+    *,
+    url,
+    status,
+    title,
+    dom_sha256,
+    dom_bytes,
+    console,
+    source_action_id,
+    artifact_hash,
+    observed_at,
+    extra: dict | None = None,
+):
+    """A browser load: status, DOM hash, and redacted console, never the body."""
+    value = {
+        "url": url,
+        "status": status,
+        "title": title,
+        "dom_sha256": dom_sha256,
+        "dom_bytes": dom_bytes,
+        "console": list(console),
+    }
+    if extra:
+        value.update(extra)
+    return _make(
+        "browser_render",
+        asset_id,
+        subject or url,
+        value,
         provenance={"origin": "action", "action_id": source_action_id},
         artifact_hash=artifact_hash,
         observed_at=observed_at,

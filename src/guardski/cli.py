@@ -278,6 +278,18 @@ def parser() -> argparse.ArgumentParser:
     sess_diff.add_argument("--timeout", type=float, default=15.0)
     sess_diff.add_argument("--delay", type=float, default=0.5)
     sess_diff.add_argument("--keep-query", action="store_true")
+    sess_capture = sess.add_parser(
+        "capture", help="Open a browser for operator login and save storage_state (0600)"
+    )
+    sess_capture.add_argument("--url", required=True)
+    sess_capture.add_argument("--output", required=True, type=Path)
+    sess_capture.add_argument("--scope", action="append", required=True)
+    sess_capture.add_argument("--allow-private", action="store_true")
+    sess_capture.add_argument("--wait-seconds", type=int, default=120)
+    sess_capture.add_argument("--timeout", type=float, default=20.0)
+    sess_capture.add_argument("--credential")
+    sess_capture.add_argument("--actor")
+    sess_capture.add_argument("--signature", type=Path)
     report = commands.add_parser("report", help="Render a compliance report pack")
     report.add_argument("--framework", choices=["pci", "ctem", "soc2"], required=True)
     report.add_argument("--output", required=True)
@@ -806,7 +818,12 @@ def main(argv: list[str] | None = None) -> int:
                         "reason": decision.reason_code,
                     }
                     if tier_b:
-                        entry["simulation"] = prover.simulate(request)
+                        if action.startswith("browser."):
+                            from . import browser as browser_mod
+
+                            entry["simulation"] = browser_mod.simulate(request)
+                        else:
+                            entry["simulation"] = prover.simulate(request)
                     if tier_c:
                         entry["approval_token"] = tier_c_mod.approval_token(args.plan, step)
                         entry["next"] = f"approve-action {entry['approval_token']} --actor <name>"
@@ -1013,7 +1030,34 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 emit({"revoked": args.credential_id})
         elif args.command == "session":
-            if args.session_action == "diff":
+            if args.session_action == "capture":
+                from . import browser as browser_mod
+
+                output = args.output.expanduser().resolve()
+                captured = browser_mod.capture_session(
+                    args.url,
+                    output,
+                    args.scope,
+                    allow_private=args.allow_private,
+                    timeout_seconds=int(args.timeout),
+                    wait_seconds=args.wait_seconds,
+                )
+                if args.credential:
+                    if not args.actor:
+                        raise ValueError("session capture --credential requires --actor")
+                    credentials_mod.add_credential(
+                        store,
+                        args.credential,
+                        "web_session",
+                        args.scope,
+                        args.actor,
+                        f"file:{output}",
+                        config=config,
+                        signature=args.signature.read_text().strip() if args.signature else None,
+                    )
+                    captured["credential"] = args.credential
+                emit(captured)
+            elif args.session_action == "diff":
                 urls = [line.strip() for line in args.urls.read_text(encoding="utf-8").splitlines()]
                 report = sessions_mod.compare_sessions(
                     store,

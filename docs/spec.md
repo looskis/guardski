@@ -196,6 +196,8 @@ src/guardski/
   identity.py      # NEW offline identity import
   actions/executor.py  # dispatcher: authorize -> execute -> facts -> feedback
   actions/limiter.py   # concurrency semaphore + rate bucket
+  browser.py           # NEW scoped Playwright transport + operator session capture
+  sessions.py          # NEW operator-provided authenticated sessions (GET diff)
   providers/_schema.py # minimal JSON-schema validator
 ```
 
@@ -1296,6 +1298,9 @@ there is no dynamic registration from model output.
 | `confirm.reachability` | A | `addr`, `port` | TCP connect only | `reachability` fact |
 | `confirm.banner` | A | `addr`, `port` | reads the service banner | `service_banner` fact |
 | `confirm.http_status` | A | `url`, `path` | HTTP status of a known path | `http_metadata` fact |
+| `browser.navigate` | A | `url`, `wait_until` | scoped Chromium render; no interaction | `browser_render` fact |
+| `browser.authenticated` | A | `url` + credential | replay an operator-captured session | `browser_render` + `auth_result` facts |
+| `browser.xss_canary` | B | `url`, `param` | title-only canary in one GET parameter | `browser_render` fact |
 | `prove.*` | B | per §6 | non-destructive proof of impact | proof artifacts + facts |
 | `chain.*` | C | per §9 | opt-in lateral movement | per-hop artifacts + facts |
 
