@@ -1,4 +1,10 @@
-# Guardski
+<h1>
+  <a name="guardski"></a>
+  <picture>
+    <source media="(max-width: 640px)" srcset="docs/brand/guardski-compact.jpg">
+    <img src="docs/brand/guardski.jpg" width="100%" alt="Guardski — Keep the evidence on site.">
+  </picture>
+</h1>
 
 Guardski is an open-source, self-hosted, on-prem agent that continuously validates an
 organization's real exposure by fusing deterministic scanning (Trivy/Nuclei/Nmap) with
